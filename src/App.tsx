@@ -4,11 +4,14 @@ import {
   Camera,
   Check,
   Compass,
+  CornerUpLeft,
+  CornerUpRight,
   Flag,
   Fuel,
   Gauge,
   Globe,
   Map as MapIcon,
+  ArrowUp,
   Pause,
   Play,
   RotateCcw,
@@ -44,6 +47,7 @@ import {
 } from './components/PlaceSearchInput';
 import { drivingAudio } from './audio/drivingAudio';
 import { SteeringWheel } from './components/SteeringWheel';
+import { detectUpcomingTurn } from './utils/routeGeometry';
 
 const HERO_IMAGE_URL = '/src/assets/images/world_grand_tour_hero_1796502728627.jpg';
 
@@ -51,6 +55,7 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   speedKmh: 0,
   gear: 1,
   progress01: 0,
+  lateralOffsetNormalized: 0,
   fuel: 100,
   nitro: 65,
   integrity: 100,
@@ -64,6 +69,7 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
 
 export default function App() {
   const mapsApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
+  const hasMapsApiKey = Boolean(mapsApiKey.trim());
 
   const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [gameState, setGameState] = useState<GameModeState>('TITLE_MENU');
@@ -84,6 +90,7 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<DrivingTelemetry>(INITIAL_TELEMETRY);
   const [routeDistanceMeters, setRouteDistanceMeters] = useState(145000);
   const [routeCurvatures, setRouteCurvatures] = useState<number[]>([0, 0.15, -0.18, 0.1, 0]);
+  const [routeHeadingsRad, setRouteHeadingsRad] = useState<number[]>([0]);
   const [routeNotice, setRouteNotice] = useState<string | null>(null);
 
   const [completedStamps, setCompletedStamps] = useState<string[]>([]);
@@ -126,6 +133,7 @@ export default function App() {
         destinationName: customRoute.destinationName,
         origin: customRoute.origin,
         destination: customRoute.destination,
+        fallbackWaypoints: undefined,
         biome: inferBiomeFromCoords(customRoute.origin, customRoute.destination),
         stampCode: 'CUSTOM',
       };
@@ -137,6 +145,7 @@ export default function App() {
       destinationName: activeStage.destinationName,
       origin: activeStage.origin,
       destination: activeStage.destination,
+      fallbackWaypoints: activeStage.fallbackWaypoints,
       biome: activeStage.biome,
       stampCode: activeStage.stampCode,
     };
@@ -220,6 +229,7 @@ export default function App() {
     setRouteNotice(null);
     setRouteDistanceMeters(data.distanceMeters);
     setRouteCurvatures(data.curvatures);
+    setRouteHeadingsRad(data.headingsRad);
   }, []);
 
   const handleRouteUnavailable = useCallback((msg: string) => {
@@ -263,6 +273,11 @@ export default function App() {
   const totalKm = (routeDistanceMeters / 1000).toFixed(1);
   const biomeLabel = BIOME_PALETTES[activeRoute.biome].label;
 
+  const upcomingTurn = useMemo(
+    () => detectUpcomingTurn(routeCurvatures, telemetry.progress01, legSimulationMeters),
+    [routeCurvatures, telemetry.progress01, legSimulationMeters]
+  );
+
   return (
     <APIProvider
       apiKey={mapsApiKey}
@@ -298,6 +313,7 @@ export default function App() {
               carFinish={carFinish}
               cameraMode={cameraMode}
               routeCurvatures={routeCurvatures}
+              routeHeadingsRad={routeHeadingsRad}
               legSimulationMeters={legSimulationMeters}
               runSessionKey={runSessionKey}
               touchControlsRef={touchControlsRef}
@@ -552,7 +568,7 @@ export default function App() {
                 )}
               </div>
 
-              {/* Top-Right Compact Google Maps Mini-Map */}
+              {/* Top-Right Compact Heading-Up Mini-Map + Turn Callout */}
               <div className="pointer-events-auto flex flex-col items-end gap-1.5">
                 <div className="w-40 h-28 sm:w-56 sm:h-40 rounded-xl overflow-hidden border border-white/15 bg-[#141B26] shadow-lg relative">
                   <GoogleMapsRouteTracker
@@ -560,8 +576,12 @@ export default function App() {
                     destination={activeRoute.destination}
                     originName={activeRoute.originName}
                     destinationName={activeRoute.destinationName}
+                    fallbackWaypoints={activeRoute.fallbackWaypoints}
                     progress01={telemetry.progress01}
+                    lateralOffsetNormalized={telemetry.lateralOffsetNormalized}
                     expanded={false}
+                    quotaExceeded={quotaExceeded}
+                    hasMapsApiKey={hasMapsApiKey}
                     onRouteComputed={handleRouteComputed}
                     onRouteUnavailable={handleRouteUnavailable}
                   />
@@ -573,6 +593,36 @@ export default function App() {
                     <MapIcon className="w-3 h-3 text-amber-400" />
                     <span>Peta (M)</span>
                   </button>
+                </div>
+
+                {/* Live Turn-by-Turn Indicator Synchronized with Mini-Map & 3D Road */}
+                <div
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-2 shadow-md transition-colors ${
+                    upcomingTurn.direction === 'straight'
+                      ? 'bg-[#0B0F17]/85 border-white/12 text-slate-300'
+                      : upcomingTurn.severity === 'sharp'
+                        ? 'bg-rose-950/90 border-rose-400/50 text-rose-200'
+                        : 'bg-[#0B0F17]/90 border-amber-400/45 text-amber-200'
+                  }`}
+                >
+                  {upcomingTurn.direction === 'left' ? (
+                    <CornerUpLeft className="w-4 h-4 text-amber-400 shrink-0" />
+                  ) : upcomingTurn.direction === 'right' ? (
+                    <CornerUpRight className="w-4 h-4 text-amber-400 shrink-0" />
+                  ) : (
+                    <ArrowUp className="w-4 h-4 text-emerald-400 shrink-0" />
+                  )}
+                  <span className="whitespace-nowrap">
+                    {upcomingTurn.direction === 'straight'
+                      ? 'Jalur Lurus'
+                      : `${
+                          upcomingTurn.severity === 'sharp'
+                            ? 'Tikungan Tajam'
+                            : upcomingTurn.severity === 'medium'
+                              ? 'Tikungan'
+                              : 'Belok Halus'
+                        } ${upcomingTurn.direction === 'left' ? 'Kiri' : 'Kanan'}`}
+                  </span>
                 </div>
               </div>
             </div>
@@ -870,8 +920,14 @@ export default function App() {
                   destination={draftDest?.location ?? activeRoute.destination}
                   originName={draftOrigin?.name ?? activeRoute.originName}
                   destinationName={draftDest?.name ?? activeRoute.destinationName}
+                  fallbackWaypoints={
+                    draftOrigin || draftDest ? undefined : activeRoute.fallbackWaypoints
+                  }
                   progress01={telemetry.progress01}
+                  lateralOffsetNormalized={telemetry.lateralOffsetNormalized}
                   expanded={true}
+                  quotaExceeded={quotaExceeded}
+                  hasMapsApiKey={hasMapsApiKey}
                   onRouteComputed={handleRouteComputed}
                   onRouteUnavailable={handleRouteUnavailable}
                 />
