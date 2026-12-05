@@ -44,6 +44,7 @@ export interface DrivingTelemetry {
   speedKmh: number;
   gear: number;
   progress01: number;
+  lateralOffsetNormalized: number;
   fuel: number;
   nitro: number;
   integrity: number;
@@ -61,6 +62,7 @@ interface DrivingCanvasProps {
   carFinish: CarFinish;
   cameraMode: CameraViewMode;
   routeCurvatures: number[];
+  routeHeadingsRad: number[];
   legSimulationMeters: number;
   runSessionKey: number;
   touchControlsRef: React.MutableRefObject<TouchControlState>;
@@ -118,6 +120,7 @@ const _roadSample: RoadSample = { x: 0, y: 0, yaw: 0 };
 const _roadLookChase: RoadSample = { x: 0, y: 0, yaw: 0 };
 const _roadLookHood: RoadSample = { x: 0, y: 0, yaw: 0 };
 const _titleCurvatures = [0.06];
+const _titleHeadings = [0];
 
 export const DrivingCanvas: React.FC<DrivingCanvasProps> = ({
   gameState,
@@ -125,6 +128,7 @@ export const DrivingCanvas: React.FC<DrivingCanvasProps> = ({
   carFinish,
   cameraMode,
   routeCurvatures,
+  routeHeadingsRad,
   legSimulationMeters,
   runSessionKey,
   touchControlsRef,
@@ -141,6 +145,7 @@ export const DrivingCanvas: React.FC<DrivingCanvasProps> = ({
   const carFinishRef = useRef<CarFinish>(carFinish);
   const cameraModeRef = useRef<CameraViewMode>(cameraMode);
   const routeCurvaturesRef = useRef<number[]>(routeCurvatures);
+  const routeHeadingsRadRef = useRef<number[]>(routeHeadingsRad);
   const legMetersRef = useRef<number>(legSimulationMeters);
   const callbacksRef = useRef({ onTelemetry, onLegComplete, onGameOver, onWebGlError });
 
@@ -230,6 +235,10 @@ export const DrivingCanvas: React.FC<DrivingCanvasProps> = ({
   useEffect(() => {
     routeCurvaturesRef.current = routeCurvatures;
   }, [routeCurvatures]);
+
+  useEffect(() => {
+    routeHeadingsRadRef.current = routeHeadingsRad;
+  }, [routeHeadingsRad]);
 
   useEffect(() => {
     legMetersRef.current = legSimulationMeters;
@@ -766,7 +775,15 @@ export const DrivingCanvas: React.FC<DrivingCanvasProps> = ({
         carRig.group.rotation.set(0, 0, 0);
         carRig.headlightMaterial.emissiveIntensity = 2.2;
         carRig.nitroFlames.forEach((f) => (f.visible = false));
-        sceneryRig.updateRibbonAndScenery(0, _titleCurvatures, 0, 2000, 1.2, 0.5);
+        sceneryRig.updateRibbonAndScenery(
+          0,
+          _titleCurvatures,
+          _titleHeadings,
+          0,
+          2000,
+          1.2,
+          0.5
+        );
         trafficPool.forEach((t, idx) => {
           t.mesh.visible = false;
           t.z = -55 - idx * 34;
@@ -882,16 +899,18 @@ export const DrivingCanvas: React.FC<DrivingCanvasProps> = ({
           s.travelDist += s.speedMs * dt;
           const progress01 = Math.min(1, s.travelDist / legMetersRef.current);
 
-          // Sample real Google Maps route curvature right under the car at current progress
+          // Sample real mini-map route curvature right under the car at current progress
           const curvArr = routeCurvaturesRef.current;
+          const headArr = routeHeadingsRadRef.current;
           const targetCurve =
             curvArr.length > 0
               ? sampleCurvatureAtProgress(curvArr, progress01)
               : Math.sin(s.travelDist * 0.008) * 0.22;
-          s.curvature = THREE.MathUtils.damp(s.curvature, targetCurve, 4.5, dt);
+          s.curvature = THREE.MathUtils.damp(s.curvature, targetCurve, 5.5, dt);
 
-          // Gentle centrifugal drift on sharp road curves
-          s.playerX -= s.curvature * (s.speedMs / 66) * 4.5 * dt;
+          // Responsive centrifugal pull on curves so player genuinely steers along the mini-map bends!
+          // Right turn (+curvature) pushes car outward toward left shoulder (-X) unless countered by right steering (+X).
+          s.playerX -= s.curvature * (s.speedMs / 66) * 7.2 * dt;
           s.playerX = THREE.MathUtils.clamp(s.playerX, -maxLateral, maxLateral);
 
           s.hillPhase += s.speedMs * 0.015 * dt;
@@ -951,10 +970,11 @@ export const DrivingCanvas: React.FC<DrivingCanvasProps> = ({
             }
           }
 
-          // Update Road Ribbon & Biome Scenery along the true Google Maps route curvatures
+          // Update Road Ribbon & Biome Scenery along the true mini-map route curvatures & headings
           sceneryRig.updateRibbonAndScenery(
             s.travelDist,
             curvArr,
+            headArr,
             progress01,
             legMetersRef.current,
             1.35,
@@ -1349,10 +1369,12 @@ export const DrivingCanvas: React.FC<DrivingCanvasProps> = ({
           s.lastHudEmit = elapsed;
           const speedKmh = Math.round(s.speedMs * 3.6);
           const gear = speedKmh === 0 ? 1 : Math.min(6, Math.max(1, Math.ceil(speedKmh / 45)));
+          const maxLat = ROAD_WIDTH / 2 - 1.25;
           callbacksRef.current.onTelemetry({
             speedKmh,
             gear,
             progress01: Math.min(1, s.travelDist / legMetersRef.current),
+            lateralOffsetNormalized: THREE.MathUtils.clamp(s.playerX / maxLat, -1, 1),
             fuel: Math.round(s.fuel),
             nitro: Math.round(s.nitro),
             integrity: Math.round(s.integrity),

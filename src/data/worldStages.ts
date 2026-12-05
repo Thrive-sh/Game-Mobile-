@@ -14,6 +14,7 @@ export interface WorldStage {
   destinationName: string;
   origin: LatLngPoint;
   destination: LatLngPoint;
+  fallbackWaypoints: LatLngPoint[];
   biome: BiomeId;
   trafficDensity: number;
   curveIntensity: number;
@@ -47,6 +48,19 @@ export const WORLD_STAGES: WorldStage[] = [
     destinationName: 'Bandung',
     origin: { lat: -6.2088, lng: 106.8456 },
     destination: { lat: -6.9175, lng: 107.6191 },
+    // Tol Jakarta-Cikampek -> Tol Cipularang (Bekasi -> Karawang -> Cikampek -> Purwakarta -> Padalarang -> Bandung)
+    fallbackWaypoints: [
+      { lat: -6.2088, lng: 106.8456 },
+      { lat: -6.2465, lng: 106.9924 },
+      { lat: -6.3082, lng: 107.1528 },
+      { lat: -6.3695, lng: 107.3284 },
+      { lat: -6.4182, lng: 107.4415 },
+      { lat: -6.5458, lng: 107.4432 },
+      { lat: -6.6785, lng: 107.4348 },
+      { lat: -6.7742, lng: 107.4685 },
+      { lat: -6.8436, lng: 107.5192 },
+      { lat: -6.9175, lng: 107.6191 },
+    ],
     biome: 'tropical',
     trafficDensity: 0.75,
     curveIntensity: 0.85,
@@ -62,6 +76,18 @@ export const WORLD_STAGES: WorldStage[] = [
     destinationName: 'Fujikawaguchiko',
     origin: { lat: 35.6762, lng: 139.6503 },
     destination: { lat: 35.4982, lng: 138.7686 },
+    // Chuo Expressway -> Fujiyoshida Line (Shinjuku -> Chofu -> Hachioji -> Sagamihara -> Otsuki -> Tsuru -> Kawaguchiko)
+    fallbackWaypoints: [
+      { lat: 35.6762, lng: 139.6503 },
+      { lat: 35.6685, lng: 139.5298 },
+      { lat: 35.6721, lng: 139.3712 },
+      { lat: 35.6194, lng: 139.2185 },
+      { lat: 35.6098, lng: 139.0682 },
+      { lat: 35.6075, lng: 138.9402 },
+      { lat: 35.5518, lng: 138.9024 },
+      { lat: 35.4895, lng: 138.8216 },
+      { lat: 35.4982, lng: 138.7686 },
+    ],
     biome: 'sakura',
     trafficDensity: 0.85,
     curveIntensity: 1.0,
@@ -77,6 +103,19 @@ export const WORLD_STAGES: WorldStage[] = [
     destinationName: 'Geneva',
     origin: { lat: 48.8566, lng: 2.3522 },
     destination: { lat: 46.2044, lng: 6.1432 },
+    // Autoroute A6 -> A40 Autoroute Blanche (Paris -> Auxerre -> Beaune -> Macon -> Bourg-en-Bresse -> Nantua -> Bellegarde -> Geneva)
+    fallbackWaypoints: [
+      { lat: 48.8566, lng: 2.3522 },
+      { lat: 48.3982, lng: 2.7015 },
+      { lat: 47.7985, lng: 3.5732 },
+      { lat: 47.3220, lng: 4.4815 },
+      { lat: 47.0260, lng: 4.8395 },
+      { lat: 46.3065, lng: 4.8312 },
+      { lat: 46.2055, lng: 5.2258 },
+      { lat: 46.1524, lng: 5.6085 },
+      { lat: 46.1082, lng: 5.8256 },
+      { lat: 46.2044, lng: 6.1432 },
+    ],
     biome: 'alpine',
     trafficDensity: 0.8,
     curveIntensity: 1.05,
@@ -92,6 +131,17 @@ export const WORLD_STAGES: WorldStage[] = [
     destinationName: 'Alexandria',
     origin: { lat: 30.0444, lng: 31.2357 },
     destination: { lat: 31.2001, lng: 29.9187 },
+    // Cairo-Alexandria Desert Road (Giza -> Sheikh Zayed -> Sadat City -> Wadi El Natrun -> Nubariya -> Amreya -> Alexandria)
+    fallbackWaypoints: [
+      { lat: 30.0444, lng: 31.2357 },
+      { lat: 30.0385, lng: 31.0125 },
+      { lat: 30.1842, lng: 30.7854 },
+      { lat: 30.3768, lng: 30.5218 },
+      { lat: 30.5425, lng: 30.3342 },
+      { lat: 30.7512, lng: 30.1185 },
+      { lat: 30.9854, lng: 29.9612 },
+      { lat: 31.2001, lng: 29.9187 },
+    ],
     biome: 'desert',
     trafficDensity: 0.7,
     curveIntensity: 0.65,
@@ -107,6 +157,19 @@ export const WORLD_STAGES: WorldStage[] = [
     destinationName: 'Los Angeles',
     origin: { lat: 37.7749, lng: -122.4194 },
     destination: { lat: 34.0522, lng: -118.2437 },
+    // Pacific Coast Highway CA-1 (SF -> Half Moon Bay -> Santa Cruz -> Monterey -> Big Sur -> San Luis Obispo -> Santa Barbara -> Malibu -> LA)
+    fallbackWaypoints: [
+      { lat: 37.7749, lng: -122.4194 },
+      { lat: 37.4636, lng: -122.4286 },
+      { lat: 36.9741, lng: -122.0308 },
+      { lat: 36.6002, lng: -121.8947 },
+      { lat: 36.2704, lng: -121.8081 },
+      { lat: 35.6438, lng: -121.1905 },
+      { lat: 35.2828, lng: -120.6596 },
+      { lat: 34.4208, lng: -119.6982 },
+      { lat: 34.0259, lng: -118.7798 },
+      { lat: 34.0522, lng: -118.2437 },
+    ],
     biome: 'coastal',
     trafficDensity: 0.9,
     curveIntensity: 1.1,

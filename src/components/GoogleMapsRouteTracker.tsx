@@ -7,12 +7,20 @@ import {
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
 import { LatLngPoint } from '../data/worldStages';
+import {
+  buildCumulativeDistances,
+  buildProceduralHighwayPath,
+  buildRouteGeometryFromPath,
+  samplePointAtDistance,
+} from '../utils/routeGeometry';
 
 export interface ComputedRouteData {
   path: LatLngPoint[];
   curvatures: number[];
+  headingsRad: number[];
   distanceMeters: number;
   durationMillis: number;
+  isLiveGoogleRoute: boolean;
 }
 
 interface GoogleMapsRouteTrackerProps {
@@ -20,134 +28,17 @@ interface GoogleMapsRouteTrackerProps {
   destination: LatLngPoint;
   originName: string;
   destinationName: string;
+  fallbackWaypoints?: LatLngPoint[];
   progress01: number;
+  lateralOffsetNormalized?: number;
   expanded: boolean;
+  quotaExceeded?: boolean;
+  hasMapsApiKey?: boolean;
   onRouteComputed: (data: ComputedRouteData) => void;
   onRouteUnavailable: (message: string) => void;
 }
 
 type ComputeRoutesPromise = ReturnType<typeof google.maps.routes.Route.computeRoutes>;
-
-const EARTH_RADIUS_M = 6371000;
-
-function haversineMeters(a: LatLngPoint, b: LatLngPoint): number {
-  const lat1 = (a.lat * Math.PI) / 180;
-  const lat2 = (b.lat * Math.PI) / 180;
-  const dLat = lat2 - lat1;
-  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
-  const sinLat = Math.sin(dLat / 2);
-  const sinLng = Math.sin(dLng / 2);
-  const h = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLng * sinLng;
-  return 2 * EARTH_RADIUS_M * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
-}
-
-function buildCumulativeDistances(path: LatLngPoint[]): { cumDist: number[]; totalMeters: number } {
-  if (path.length === 0) return { cumDist: [], totalMeters: 0 };
-  const cumDist = new Array<number>(path.length);
-  cumDist[0] = 0;
-  for (let i = 1; i < path.length; i++) {
-    cumDist[i] = cumDist[i - 1] + haversineMeters(path[i - 1], path[i]);
-  }
-  return { cumDist, totalMeters: cumDist[path.length - 1] };
-}
-
-function computeBearingDeg(a: LatLngPoint, b: LatLngPoint): number {
-  const lat1 = (a.lat * Math.PI) / 180;
-  const lat2 = (b.lat * Math.PI) / 180;
-  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
-  const y = Math.sin(dLng) * Math.cos(lat2);
-  const x =
-    Math.cos(lat1) * Math.sin(lat2) -
-    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
-  return (Math.atan2(y, x) * 180) / Math.PI;
-}
-
-function samplePointAtDistance(
-  path: LatLngPoint[],
-  cumDist: number[],
-  targetMeters: number
-): { point: LatLngPoint; index: number; headingDeg: number } {
-  if (path.length === 0) {
-    return { point: { lat: 0, lng: 0 }, index: 0, headingDeg: 0 };
-  }
-  if (path.length === 1 || cumDist.length < 2) {
-    return { point: path[0], index: 0, headingDeg: 0 };
-  }
-  const total = cumDist[cumDist.length - 1];
-  if (total <= 0.01 || targetMeters <= 0) {
-    return {
-      point: path[0],
-      index: 0,
-      headingDeg: computeBearingDeg(path[0], path[1]),
-    };
-  }
-  if (targetMeters >= total) {
-    const last = path.length - 1;
-    return {
-      point: path[last],
-      index: last - 1,
-      headingDeg: computeBearingDeg(path[last - 1], path[last]),
-    };
-  }
-
-  let lo = 0;
-  let hi = cumDist.length - 1;
-  while (lo < hi - 1) {
-    const mid = (lo + hi) >> 1;
-    if (cumDist[mid] <= targetMeters) lo = mid;
-    else hi = mid;
-  }
-
-  const segLen = Math.max(0.001, cumDist[hi] - cumDist[lo]);
-  const frac = Math.max(0, Math.min(1, (targetMeters - cumDist[lo]) / segLen));
-  const point = {
-    lat: path[lo].lat + (path[hi].lat - path[lo].lat) * frac,
-    lng: path[lo].lng + (path[hi].lng - path[lo].lng) * frac,
-  };
-  const headingDeg = computeBearingDeg(path[lo], path[hi]);
-  return { point, index: lo, headingDeg };
-}
-
-/**
- * Sample curvature uniformly by actual arc-length distance along the Google Maps route
- * so 3D turns occur at the exact progress points shown on the mini-map.
- */
-function buildCurvaturesFromPath(
-  path: LatLngPoint[],
-  cumDist: number[],
-  totalMeters: number
-): number[] {
-  if (path.length < 3 || totalMeters < 50) return [0];
-
-  const sampleCount = 144;
-  const sampled: LatLngPoint[] = new Array(sampleCount);
-  for (let i = 0; i < sampleCount; i++) {
-    const d = (i / (sampleCount - 1)) * totalMeters;
-    sampled[i] = samplePointAtDistance(path, cumDist, d).point;
-  }
-
-  const raw: number[] = new Array(sampleCount).fill(0);
-  for (let i = 1; i < sampleCount - 1; i++) {
-    const b1 = computeBearingDeg(sampled[i - 1], sampled[i]);
-    const b2 = computeBearingDeg(sampled[i], sampled[i + 1]);
-    let delta = b2 - b1;
-    while (delta > 180) delta -= 360;
-    while (delta < -180) delta += 360;
-    // Map geographic bearing delta into crisp, drivable 3D road curvature [-0.55, +0.55]
-    raw[i] = Math.max(-0.55, Math.min(0.55, delta * 0.022));
-  }
-
-  // Two-pass 1-2-1 smoothing so corners transition naturally across 3D road segments
-  let curr = raw;
-  for (let pass = 0; pass < 2; pass++) {
-    const next = new Array<number>(sampleCount).fill(0);
-    for (let i = 1; i < sampleCount - 1; i++) {
-      next[i] = curr[i - 1] * 0.25 + curr[i] * 0.5 + curr[i + 1] * 0.25;
-    }
-    curr = next;
-  }
-  return curr;
-}
 
 function isQuotaError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -159,11 +50,325 @@ function isQuotaError(err: unknown): boolean {
   );
 }
 
+interface RadarMiniMapProps {
+  routePath: LatLngPoint[];
+  cumDist: number[];
+  totalMeters: number;
+  originName: string;
+  destinationName: string;
+  progress01: number;
+  lateralOffsetNormalized: number;
+  expanded: boolean;
+}
+
+/**
+ * Interactive / Heading-Up GPS Radar & Full-Route Vector Map.
+ * Guarantees crisp mini-map visualization (even without a Google Maps API key or on quota limits)
+ * and renders the EXACT same polyline geometry that drives the 3D road ribbon.
+ */
+const VectorRouteMapCanvas: React.FC<RadarMiniMapProps> = ({
+  routePath,
+  cumDist,
+  totalMeters,
+  originName,
+  destinationName,
+  progress01,
+  lateralOffsetNormalized,
+  expanded,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || routePath.length < 2) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = canvas.clientWidth || (expanded ? 640 : 224);
+    const h = canvas.clientHeight || (expanded ? 420 : 160);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // Dark automotive navigation background
+    ctx.fillStyle = '#0d1522';
+    ctx.fillRect(0, 0, w, h);
+
+    const targetMeters = Math.max(0, Math.min(totalMeters, progress01 * totalMeters));
+    const { point: carPt, index: carIdx, headingDeg } = samplePointAtDistance(
+      routePath,
+      cumDist,
+      targetMeters
+    );
+
+    const cosLat = Math.max(0.2, Math.cos((carPt.lat * Math.PI) / 180));
+
+    if (!expanded) {
+      // HEADING-UP GPS NAVIGATION MODE:
+      // Car sits at lower-center facing UP (-Y on canvas), so a curve to the RIGHT on the mini-map
+      // is literally a curve to the RIGHT on the 3D road in front of the player!
+      const headingRad = (headingDeg * Math.PI) / 180;
+      const cosH = Math.cos(headingRad);
+      const sinH = Math.sin(headingRad);
+
+      // Visible ahead window ~ 14% of total route (clamped for clear turn preview)
+      const windowMeters = Math.max(1800, Math.min(22000, totalMeters * 0.14));
+      const pxPerMeter = (h * 0.72) / windowMeters;
+      const cx = w * 0.5;
+      const cy = h * 0.74;
+
+      const projectHeadingUp = (pt: LatLngPoint): [number, number] => {
+        const eastM = (pt.lng - carPt.lng) * 111320 * cosLat;
+        const northM = (pt.lat - carPt.lat) * 110540;
+        // Rotate by +headingRad so forward direction aligns with canvas -Y (up)
+        const rightM = eastM * cosH - northM * sinH;
+        const fwdM = eastM * sinH + northM * cosH;
+        return [cx + rightM * pxPerMeter, cy - fwdM * pxPerMeter];
+      };
+
+      // Subtle radar range rings & grid
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.10)';
+      ctx.lineWidth = 1;
+      [0.28, 0.56].forEach((rFrac) => {
+        ctx.beginPath();
+        ctx.arc(cx, cy, h * rFrac, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+
+      // Road casing (dark border)
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      routePath.forEach((pt, idx) => {
+        const [x, y] = projectHeadingUp(pt);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.95)';
+      ctx.lineWidth = 10;
+      ctx.stroke();
+
+      // Upcoming route polyline (Amber)
+      ctx.beginPath();
+      for (let i = Math.max(0, carIdx); i < routePath.length; i++) {
+        const pt = i === carIdx ? carPt : routePath[i];
+        const [x, y] = projectHeadingUp(pt);
+        if (i === carIdx) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+
+      // Driven route polyline (Emerald)
+      ctx.beginPath();
+      for (let i = 0; i <= carIdx; i++) {
+        const [x, y] = projectHeadingUp(routePath[i]);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      const [carCanvasX, carCanvasY] = projectHeadingUp(carPt);
+      ctx.lineTo(carCanvasX, carCanvasY);
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+
+      // Destination flag pin if in range
+      const [destX, destY] = projectHeadingUp(routePath[routePath.length - 1]);
+      if (destX >= -10 && destX <= w + 10 && destY >= -10 && destY <= h + 10) {
+        ctx.fillStyle = '#e11d48';
+        ctx.beginPath();
+        ctx.arc(destX, destY, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+
+      // Player Car Marker (shifted slightly left/right with actual lane position!)
+      const laneShiftPx = lateralOffsetNormalized * 5.5;
+      ctx.save();
+      ctx.translate(cx + laneShiftPx, cy);
+
+      // Headlight cone
+      const coneGrad = ctx.createLinearGradient(0, 0, 0, -34);
+      coneGrad.addColorStop(0, 'rgba(251, 191, 36, 0.36)');
+      coneGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+      ctx.fillStyle = coneGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-14, -34);
+      ctx.lineTo(14, -34);
+      ctx.closePath();
+      ctx.fill();
+
+      // Arrow chevron pointing UP (forward)
+      ctx.fillStyle = '#f59e0b';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -9);
+      ctx.lineTo(7, 7);
+      ctx.lineTo(0, 3.5);
+      ctx.lineTo(-7, 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // North compass badge in top-left corner
+      ctx.save();
+      ctx.translate(20, 20);
+      ctx.fillStyle = 'rgba(11, 15, 23, 0.82)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.rotate(headingRad);
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.moveTo(0, -8);
+      ctx.lineTo(3.5, 1);
+      ctx.lineTo(-3.5, 1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath();
+      ctx.moveTo(0, 8);
+      ctx.lineTo(3.5, 1);
+      ctx.lineTo(-3.5, 1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else {
+      // EXPANDED FULL WORLD ROUTE OVERVIEW (North-Up Bounding Box)
+      let minLat = Infinity;
+      let maxLat = -Infinity;
+      let minLng = Infinity;
+      let maxLng = -Infinity;
+      routePath.forEach((p) => {
+        if (p.lat < minLat) minLat = p.lat;
+        if (p.lat > maxLat) maxLat = p.lat;
+        if (p.lng < minLng) minLng = p.lng;
+        if (p.lng > maxLng) maxLng = p.lng;
+      });
+
+      const pad = 48;
+      const spanX = Math.max(0.01, (maxLng - minLng) * cosLat);
+      const spanY = Math.max(0.01, maxLat - minLat);
+      const scale = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanY);
+      const midLng = (minLng + maxLng) * 0.5;
+      const midLat = (minLat + maxLat) * 0.5;
+
+      const projectOverview = (pt: LatLngPoint): [number, number] => [
+        w * 0.5 + (pt.lng - midLng) * cosLat * scale,
+        h * 0.5 - (pt.lat - midLat) * scale,
+      ];
+
+      // Subtle lat/lng grid lines
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+      ctx.lineWidth = 1;
+      for (let gx = 40; gx < w; gx += 64) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, h);
+        ctx.stroke();
+      }
+      for (let gy = 40; gy < h; gy += 64) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(w, gy);
+        ctx.stroke();
+      }
+
+      // Full route Amber line
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      routePath.forEach((pt, idx) => {
+        const [x, y] = projectOverview(pt);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+
+      // Driven Emerald line
+      ctx.beginPath();
+      for (let i = 0; i <= carIdx; i++) {
+        const [x, y] = projectOverview(routePath[i]);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      const [carX, carY] = projectOverview(carPt);
+      ctx.lineTo(carX, carY);
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+
+      // Origin & Destination Pins + Labels
+      const [ox, oy] = projectOverview(routePath[0]);
+      const [dx, dy] = projectOverview(routePath[routePath.length - 1]);
+
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath();
+      ctx.arc(ox, oy, 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#e11d48';
+      ctx.beginPath();
+      ctx.arc(dx, dy, 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.font = '600 12px "Plus Jakarta Sans", sans-serif';
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(originName, ox + 10, oy + 4);
+      ctx.fillText(destinationName, dx + 10, dy + 4);
+
+      // Directional car marker
+      ctx.save();
+      ctx.translate(carX, carY);
+      ctx.rotate((headingDeg * Math.PI) / 180);
+      ctx.fillStyle = '#f59e0b';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -10);
+      ctx.lineTo(7, 8);
+      ctx.lineTo(0, 4);
+      ctx.lineTo(-7, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }, [
+    routePath,
+    cumDist,
+    totalMeters,
+    originName,
+    destinationName,
+    progress01,
+    lateralOffsetNormalized,
+    expanded,
+  ]);
+
+  return <canvas ref={canvasRef} className="w-full h-full block" />;
+};
+
 interface RouteLayerProps {
   origin: LatLngPoint;
   destination: LatLngPoint;
   routePath: LatLngPoint[];
   carPosition: LatLngPoint;
+  carHeadingDeg: number;
   carSegmentIndex: number;
   expanded: boolean;
   onRouteComputed: (data: ComputedRouteData) => void;
@@ -175,6 +380,7 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
   destination,
   routePath,
   carPosition,
+  carHeadingDeg,
   carSegmentIndex,
   expanded,
   onRouteComputed,
@@ -184,6 +390,7 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
   const routesLib = useMapsLibrary('routes');
 
   const polylinesRef = useRef<google.maps.Polyline[]>([]);
+  const fallbackPolylineRef = useRef<google.maps.Polyline | null>(null);
   const drivenPolylineRef = useRef<google.maps.Polyline | null>(null);
   const lastFetchedKeyRef = useRef<string | null>(null);
   const inFlightRef = useRef<{ key: string; promise: ComputeRoutesPromise } | null>(null);
@@ -192,6 +399,7 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
   const callbacksRef = useRef({ onRouteComputed, onRouteUnavailable });
   const lastPanAtRef = useRef(0);
   const viewportBoundsRef = useRef<google.maps.LatLngBounds | null>(null);
+  const hasLiveRouteRef = useRef(false);
 
   useEffect(() => {
     originRef.current = origin;
@@ -222,6 +430,7 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
     } else {
       polylinesRef.current.forEach((p) => p.setMap(null));
       polylinesRef.current = [];
+      hasLiveRouteRef.current = false;
       lastFetchedKeyRef.current = null;
 
       const request: google.maps.routes.ComputeRoutesRequest = {
@@ -245,10 +454,16 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
 
         const primaryRoute = routes?.[0];
         if (!primaryRoute) {
+          hasLiveRouteRef.current = false;
           callbacksRef.current.onRouteUnavailable(
-            'Rute darat tidak ditemukan antara dua titik ini. Menggunakan jalur simulasi langsung.'
+            'Menggunakan geometri jalur jalan tersinkronisasi.'
           );
           return;
+        }
+
+        hasLiveRouteRef.current = true;
+        if (fallbackPolylineRef.current) {
+          fallbackPolylineRef.current.setMap(null);
         }
 
         const newPolylines = primaryRoute.createPolylines();
@@ -272,7 +487,10 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
 
         const rawPath = primaryRoute.path ?? [];
         const pathPoints: LatLngPoint[] = rawPath.map((pt) => {
-          const rec = pt as unknown as { lat?: number | (() => number); lng?: number | (() => number) };
+          const rec = pt as unknown as {
+            lat?: number | (() => number);
+            lng?: number | (() => number);
+          };
           return {
             lat: typeof rec.lat === 'function' ? rec.lat() : Number(rec.lat ?? 0),
             lng: typeof rec.lng === 'function' ? rec.lng() : Number(rec.lng ?? 0),
@@ -281,11 +499,18 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
 
         if (pathPoints.length >= 2) {
           const { cumDist, totalMeters } = buildCumulativeDistances(pathPoints);
+          const { curvatures, headingsRad } = buildRouteGeometryFromPath(
+            pathPoints,
+            cumDist,
+            totalMeters
+          );
           callbacksRef.current.onRouteComputed({
             path: pathPoints,
-            curvatures: buildCurvaturesFromPath(pathPoints, cumDist, totalMeters),
+            curvatures,
+            headingsRad,
             distanceMeters: primaryRoute.distanceMeters ?? Math.round(totalMeters),
             durationMillis: primaryRoute.durationMillis ?? 3600000,
+            isLiveGoogleRoute: true,
           });
         }
       })
@@ -295,12 +520,13 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
           inFlightRef.current = null;
         }
         lastFetchedKeyRef.current = requestKey;
+        hasLiveRouteRef.current = false;
         if (isQuotaError(err)) {
           window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
         }
         console.error('Error computing routes:', err);
         callbacksRef.current.onRouteUnavailable(
-          'Tidak dapat memuat rute jalan raya saat ini. Menggunakan jalur simulasi langsung.'
+          'Menggunakan geometri jalur jalan tersinkronisasi.'
         );
       });
 
@@ -309,13 +535,46 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
     };
   }, [routesLib, map, originKey, destKey, expanded]);
 
-  // Fit bounds when user expands the world map; focus tightly on car in mini-map mode
+  // Render fallback polyline onto Google Map whenever live Routes API hasn't replaced it
+  useEffect(() => {
+    if (!map || typeof google === 'undefined' || !google.maps) return;
+    if (hasLiveRouteRef.current) {
+      fallbackPolylineRef.current?.setMap(null);
+      return;
+    }
+    if (!fallbackPolylineRef.current) {
+      fallbackPolylineRef.current = new google.maps.Polyline({
+        strokeColor: '#f59e0b',
+        strokeWeight: 5,
+        strokeOpacity: 0.9,
+        zIndex: 10,
+        map,
+      });
+    } else if (fallbackPolylineRef.current.getMap() !== map) {
+      fallbackPolylineRef.current.setMap(map);
+    }
+    fallbackPolylineRef.current.setPath(routePath);
+  }, [map, routePath]);
+
+  // Fit bounds when user expands the world map; orient heading-up in mini-map mode
   useEffect(() => {
     if (!map) return;
-    if (expanded && viewportBoundsRef.current) {
-      map.fitBounds(viewportBoundsRef.current);
-    } else if (!expanded) {
-      map.setZoom(12);
+    if (expanded) {
+      try {
+        map.setHeading?.(0);
+        map.setTilt?.(0);
+      } catch {
+        // ignore if vector heading not supported
+      }
+      if (viewportBoundsRef.current) {
+        map.fitBounds(viewportBoundsRef.current);
+      } else if (routePath.length >= 2 && typeof google !== 'undefined' && google.maps) {
+        const bounds = new google.maps.LatLngBounds();
+        routePath.forEach((pt) => bounds.extend(pt));
+        map.fitBounds(bounds);
+      }
+    } else {
+      map.setZoom(14);
       map.setCenter(carPosition);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -345,20 +604,29 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
     }
   }, [map, routePath, carPosition, carSegmentIndex]);
 
-  // Follow car smoothly on mini-map when collapsed
+  // Follow car smoothly & rotate map heading-up (so map right == 3D road right!) when collapsed
   useEffect(() => {
     if (!map || expanded) return;
     const now = performance.now();
-    if (now - lastPanAtRef.current > 140) {
+    if (now - lastPanAtRef.current > 110) {
       lastPanAtRef.current = now;
       map.panTo(carPosition);
+      try {
+        map.setHeading?.(carHeadingDeg);
+      } catch {
+        // ignore if raster fallback
+      }
     }
-  }, [map, expanded, carPosition]);
+  }, [map, expanded, carPosition, carHeadingDeg]);
 
   useEffect(() => {
     return () => {
       polylinesRef.current.forEach((p) => p.setMap(null));
       polylinesRef.current = [];
+      if (fallbackPolylineRef.current) {
+        fallbackPolylineRef.current.setMap(null);
+        fallbackPolylineRef.current = null;
+      }
       if (drivenPolylineRef.current) {
         drivenPolylineRef.current.setMap(null);
         drivenPolylineRef.current = null;
@@ -374,16 +642,46 @@ export const GoogleMapsRouteTracker: React.FC<GoogleMapsRouteTrackerProps> = ({
   destination,
   originName,
   destinationName,
+  fallbackWaypoints,
   progress01,
+  lateralOffsetNormalized = 0,
   expanded,
+  quotaExceeded = false,
+  hasMapsApiKey = false,
   onRouteComputed,
   onRouteUnavailable,
 }) => {
-  const [routePath, setRoutePath] = useState<LatLngPoint[]>([origin, destination]);
+  // Build immediate realistic highway path so mini-map & 3D road are 100% synchronized from frame 0
+  const initialHighwayPath = useMemo(
+    () => buildProceduralHighwayPath(origin, destination, fallbackWaypoints),
+    [origin, destination, fallbackWaypoints]
+  );
+
+  const [routePath, setRoutePath] = useState<LatLngPoint[]>(initialHighwayPath);
+  const onRouteComputedRef = useRef(onRouteComputed);
 
   useEffect(() => {
-    setRoutePath([origin, destination]);
-  }, [origin, destination]);
+    onRouteComputedRef.current = onRouteComputed;
+  });
+
+  // Immediately emit synchronized geometry when stage or custom route changes
+  useEffect(() => {
+    setRoutePath(initialHighwayPath);
+    const { cumDist, totalMeters } = buildCumulativeDistances(initialHighwayPath);
+    const { curvatures, headingsRad } = buildRouteGeometryFromPath(
+      initialHighwayPath,
+      cumDist,
+      totalMeters
+    );
+    onRouteComputedRef.current({
+      path: initialHighwayPath,
+      curvatures,
+      headingsRad,
+      distanceMeters: Math.max(1000, Math.round(totalMeters)),
+      durationMillis: Math.round((totalMeters / 25) * 1000),
+      isLiveGoogleRoute: false,
+    });
+  }, [initialHighwayPath]);
 
   const handleComputed = (data: ComputedRouteData) => {
     setRoutePath(data.path);
@@ -400,60 +698,98 @@ export const GoogleMapsRouteTracker: React.FC<GoogleMapsRouteTrackerProps> = ({
     [routePath, cumDist, totalMeters, progress01]
   );
 
+  // In compact HUD mode we ALWAYS use the Heading-Up GPS Radar overlay if no API key / quota exceeded,
+  // OR even with Google Maps we render Google Maps in expanded view and Heading-Up synchronized radar in compact view
+  // unless live Google Maps API key is active & healthy.
+  const useVectorRadar = !hasMapsApiKey || quotaExceeded || !expanded;
+
   return (
     <div className="w-full h-full relative">
-      <GoogleMap
-        mapId="DEMO_MAP_ID"
-        defaultCenter={origin}
-        defaultZoom={expanded ? 6 : 12}
-        gestureHandling={expanded ? 'greedy' : 'none'}
-        disableDefaultUI={!expanded}
-        mapTypeControl={expanded}
-        streetViewControl={false}
-        internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-        style={{ width: '100%', height: '100%' }}
-      >
-        <RouteSyncLayer
-          origin={origin}
-          destination={destination}
-          routePath={routePath}
-          carPosition={carPosition}
-          carSegmentIndex={carSegmentIndex}
-          expanded={expanded}
-          onRouteComputed={handleComputed}
-          onRouteUnavailable={onRouteUnavailable}
-        />
+      {/* Keep live GoogleMap mounted when API key is configured so Route.computeRoutes fetches real highway geometry */}
+      {hasMapsApiKey && !quotaExceeded && (
+        <div
+          className={
+            expanded
+              ? 'w-full h-full'
+              : 'absolute inset-0 opacity-0 pointer-events-none'
+          }
+        >
+          <GoogleMap
+            mapId="DEMO_MAP_ID"
+            defaultCenter={origin}
+            defaultZoom={expanded ? 6 : 14}
+            gestureHandling={expanded ? 'greedy' : 'none'}
+            disableDefaultUI={!expanded}
+            mapTypeControl={expanded}
+            streetViewControl={false}
+            internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+            style={{ width: '100%', height: '100%' }}
+          >
+            <RouteSyncLayer
+              origin={origin}
+              destination={destination}
+              routePath={routePath}
+              carPosition={carPosition}
+              carHeadingDeg={headingDeg}
+              carSegmentIndex={carSegmentIndex}
+              expanded={expanded}
+              onRouteComputed={handleComputed}
+              onRouteUnavailable={onRouteUnavailable}
+            />
 
-        {/* Origin Marker */}
-        <AdvancedMarker position={origin} title={originName}>
-          <Pin background="#0f766e" borderColor="#115e59" glyphColor="#f8fafc" scale={0.8} />
-        </AdvancedMarker>
+            {/* Origin Marker */}
+            <AdvancedMarker position={origin} title={originName}>
+              <Pin background="#0f766e" borderColor="#115e59" glyphColor="#f8fafc" scale={0.8} />
+            </AdvancedMarker>
 
-        {/* Destination Marker */}
-        <AdvancedMarker position={destination} title={destinationName}>
-          <Pin background="#e11d48" borderColor="#9f1239" glyphColor="#f8fafc" scale={0.85} />
-        </AdvancedMarker>
+            {/* Destination Marker */}
+            <AdvancedMarker position={destination} title={destinationName}>
+              <Pin background="#e11d48" borderColor="#9f1239" glyphColor="#f8fafc" scale={0.85} />
+            </AdvancedMarker>
 
-        {/* Live Directional Player Car Marker */}
-        <AdvancedMarker position={carPosition} title="Mobil Anda" zIndex={50}>
-          <div className="relative w-7 h-7 flex items-center justify-center">
-            <div className="absolute inset-0 rounded-full bg-amber-400/30 border border-amber-300/60" />
-            <svg
-              viewBox="0 0 24 24"
-              className="w-5 h-5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
-              style={{ transform: `rotate(${headingDeg}deg)` }}
-            >
-              <path
-                d="M12 2L19.5 20L12 16L4.5 20L12 2Z"
-                fill="#F59E0B"
-                stroke="#0F172A"
-                strokeWidth="2"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </div>
-        </AdvancedMarker>
-      </GoogleMap>
+            {/* Live Directional Player Car Marker */}
+            <AdvancedMarker position={carPosition} title="Mobil Anda" zIndex={50}>
+              <div className="relative w-7 h-7 flex items-center justify-center">
+                <div className="absolute inset-0 rounded-full bg-amber-400/30 border border-amber-300/60" />
+                <svg
+                  viewBox="0 0 24 24"
+                  className="w-5 h-5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
+                  style={{ transform: `rotate(${headingDeg}deg)` }}
+                >
+                  <path
+                    d="M12 2L19.5 20L12 16L4.5 20L12 2Z"
+                    fill="#F59E0B"
+                    stroke="#0F172A"
+                    strokeWidth="2"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </div>
+            </AdvancedMarker>
+          </GoogleMap>
+        </div>
+      )}
+
+      {/* Synchronized Heading-Up Mini-Map (compact HUD) or Fallback Full Map (expanded without API key) */}
+      {useVectorRadar && (
+        <div className="w-full h-full relative">
+          <VectorRouteMapCanvas
+            routePath={routePath}
+            cumDist={cumDist}
+            totalMeters={totalMeters}
+            originName={originName}
+            destinationName={destinationName}
+            progress01={progress01}
+            lateralOffsetNormalized={lateralOffsetNormalized}
+            expanded={expanded}
+          />
+          {!expanded && (
+            <div className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-[#0B0F17]/80 border border-white/10 text-[9px] font-mono-num text-amber-300 pointer-events-none">
+              GPS SYNC
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

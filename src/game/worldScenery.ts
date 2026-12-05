@@ -110,6 +110,17 @@ export function sampleCurvatureAtProgress(curvatures: number[], progress01: numb
   return curvatures[i0] + (curvatures[i1] - curvatures[i0]) * frac;
 }
 
+export function sampleHeadingAtProgress(headingsRad: number[], progress01: number): number {
+  if (headingsRad.length === 0) return 0;
+  if (headingsRad.length === 1) return headingsRad[0];
+  const p = Math.max(0, Math.min(1, progress01));
+  const idxF = p * (headingsRad.length - 1);
+  const i0 = Math.floor(idxF);
+  const i1 = Math.min(headingsRad.length - 1, i0 + 1);
+  const frac = idxF - i0;
+  return headingsRad[i0] + (headingsRad[i1] - headingsRad[i0]) * frac;
+}
+
 export interface SceneryRig {
   roadMesh: THREE.Mesh;
   groundMesh: THREE.Mesh;
@@ -118,12 +129,14 @@ export interface SceneryRig {
   treesInstanced: THREE.InstancedMesh;
   trunksInstanced: THREE.InstancedMesh;
   postsInstanced: THREE.InstancedMesh;
+  chevronsInstanced: THREE.InstancedMesh;
   mountainsGroup: THREE.Group;
   applyBiome: (palette: BiomePalette) => void;
   sampleRoad: (z: number, out: RoadSample) => void;
   updateRibbonAndScenery: (
     travelDist: number,
     curvatures: number[],
+    headingsRad: number[],
     progress01: number,
     legSimMeters: number,
     hillAmp: number,
@@ -217,7 +230,7 @@ export function createWorldScenery(
 
   scene.add(treesInstanced, trunksInstanced);
 
-  // 5. Instanced Roadside Reflector Posts (40 posts along road curbs)
+  // 5. Instanced Roadside Reflector Posts (44 posts along road curbs)
   const POST_COUNT = 44;
   const postGeo = new THREE.BoxGeometry(0.16, 0.95, 0.16);
   postGeo.translate(0, 0.475, 0);
@@ -230,6 +243,40 @@ export function createWorldScenery(
   const postsInstanced = new THREE.InstancedMesh(postGeo, postMat, POST_COUNT);
   postsInstanced.frustumCulled = false;
   scene.add(postsInstanced);
+
+  // 5B. Instanced Curve Chevron Warning Signs (placed automatically on the outside of sharp bends!)
+  const CHEVRON_COUNT = 16;
+  const chevronCanvas = document.createElement('canvas');
+  chevronCanvas.width = 128;
+  chevronCanvas.height = 128;
+  const cCtx = chevronCanvas.getContext('2d')!;
+  cCtx.fillStyle = '#f59e0b';
+  cCtx.fillRect(0, 0, 128, 128);
+  cCtx.fillStyle = '#0f172a';
+  cCtx.beginPath();
+  cCtx.moveTo(34, 18);
+  cCtx.lineTo(84, 64);
+  cCtx.lineTo(34, 110);
+  cCtx.lineTo(58, 110);
+  cCtx.lineTo(106, 64);
+  cCtx.lineTo(58, 18);
+  cCtx.closePath();
+  cCtx.fill();
+  const chevronTex = new THREE.CanvasTexture(chevronCanvas);
+  chevronTex.colorSpace = THREE.SRGBColorSpace;
+
+  const chevronGeo = new THREE.BoxGeometry(0.95, 0.95, 0.08);
+  chevronGeo.translate(0, 1.45, 0);
+  const chevronMat = new THREE.MeshStandardMaterial({
+    map: chevronTex,
+    emissive: 0xf59e0b,
+    emissiveMap: chevronTex,
+    emissiveIntensity: 0.55,
+    roughness: 0.35,
+  });
+  const chevronsInstanced = new THREE.InstancedMesh(chevronGeo, chevronMat, CHEVRON_COUNT);
+  chevronsInstanced.frustumCulled = false;
+  scene.add(chevronsInstanced);
 
   // 6. Horizon Mountains / Landmarks Group
   const mountainsGroup = new THREE.Group();
@@ -318,6 +365,7 @@ export function createWorldScenery(
   const updateRibbonAndScenery = (
     travelDist: number,
     curvatures: number[],
+    headingsRad: number[],
     progress01: number,
     legSimMeters: number,
     hillAmp: number,
@@ -327,8 +375,12 @@ export function createWorldScenery(
     roadTexture.offset.y = -(travelDist * 0.065) % 1;
     groundTex.offset.y = -(travelDist * 0.025) % 1;
 
-    // Integrate upcoming route curvatures along the 3D road ribbon (z = 0 ahead to -260)
+    // Integrate upcoming route geometry along the 3D road ribbon (z = 0 ahead to -260)
+    // Uses direct map heading differences blended with local curvature so every bend on the
+    // mini-map matches 1:1 in direction (left/right), timing, and turn sharpness on the 3D road!
     const safeLegM = Math.max(400, legSimMeters);
+    const h0 = sampleHeadingAtProgress(headingsRad, progress01);
+
     tableX[ORIGIN_IDX] = 0;
     tableY[ORIGIN_IDX] = 0;
     tableYaw[ORIGIN_IDX] = 0;
@@ -339,7 +391,19 @@ export function createWorldScenery(
       const distMid = (idx - ORIGIN_IDX - 0.5) * TABLE_STEP;
       const pAhead = Math.min(1, Math.max(0, progress01 + distMid / safeLegM));
       const k = sampleCurvatureAtProgress(curvatures, pAhead);
-      theta = THREE.MathUtils.clamp(theta + k * 0.0042 * TABLE_STEP, -0.68, 0.68);
+
+      if (headingsRad.length >= 4) {
+        // True geographic heading delta relative to player's current map tangent
+        const rawDelta = sampleHeadingAtProgress(headingsRad, pAhead) - h0;
+        const targetTheta = THREE.MathUtils.clamp(
+          rawDelta * 0.85 + k * 0.38,
+          -0.78,
+          0.78
+        );
+        theta = THREE.MathUtils.lerp(theta, targetTheta, 0.42);
+      } else {
+        theta = THREE.MathUtils.clamp(theta + k * 0.0095 * TABLE_STEP, -0.78, 0.78);
+      }
       x += Math.sin(theta) * TABLE_STEP;
 
       const dist = (idx - ORIGIN_IDX) * TABLE_STEP;
@@ -358,7 +422,13 @@ export function createWorldScenery(
       const distBack = (ORIGIN_IDX - idx - 0.5) * TABLE_STEP;
       const pBehind = Math.min(1, Math.max(0, progress01 - distBack / safeLegM));
       const k = sampleCurvatureAtProgress(curvatures, pBehind);
-      thetaBack = THREE.MathUtils.clamp(thetaBack - k * 0.0042 * TABLE_STEP, -0.4, 0.4);
+
+      if (headingsRad.length >= 4) {
+        const rawDeltaBack = sampleHeadingAtProgress(headingsRad, pBehind) - h0;
+        thetaBack = THREE.MathUtils.clamp(rawDeltaBack * 0.85, -0.45, 0.45);
+      } else {
+        thetaBack = THREE.MathUtils.clamp(thetaBack - k * 0.0095 * TABLE_STEP, -0.45, 0.45);
+      }
       xBack -= Math.sin(thetaBack) * TABLE_STEP;
 
       tableX[idx] = xBack;
@@ -409,6 +479,35 @@ export function createWorldScenery(
     }
     postsInstanced.instanceMatrix.needsUpdate = true;
 
+    // Place Curve Chevron Warning Signs automatically on the outer shoulder of upcoming bends!
+    const chevronSpacing = ROAD_LENGTH / CHEVRON_COUNT;
+    for (let i = 0; i < CHEVRON_COUNT; i++) {
+      const rawZ = ((i * chevronSpacing + travelDist) % ROAD_LENGTH) - ROAD_LENGTH + 18;
+      const distAhead = Math.max(0, -rawZ);
+      const pAtSign = Math.min(1, Math.max(0, progress01 + distAhead / safeLegM));
+      const localK = sampleCurvatureAtProgress(curvatures, pAtSign);
+
+      if (Math.abs(localK) > 0.22 && rawZ < 8) {
+        // Right turn (+localK) -> outer edge is LEFT (-1); Left turn (-localK) -> outer edge is RIGHT (+1)
+        const outerSide = localK > 0 ? -1 : 1;
+        sampleRoad(rawZ, _roadTmp);
+        _dummy.position.set(
+          _roadTmp.x + outerSide * (ROAD_WIDTH / 2 + 1.05),
+          _roadTmp.y,
+          rawZ
+        );
+        // Flip X scale when pointing left (-localK) since canvas chevron arrow points right by default
+        _dummy.scale.set(localK > 0 ? 1 : -1, 1, 1);
+        _dummy.rotation.set(0, _roadTmp.yaw, 0);
+      } else {
+        _dummy.position.set(0, -20, 0);
+        _dummy.scale.set(0, 0, 0);
+      }
+      _dummy.updateMatrix();
+      chevronsInstanced.setMatrixAt(i, _dummy.matrix);
+    }
+    chevronsInstanced.instanceMatrix.needsUpdate = true;
+
     // Gently shift mountain parallax with distant road curve
     mountainsGroup.position.x = THREE.MathUtils.clamp(tableX[TABLE_COUNT - 1] * 0.45, -45, 45);
   };
@@ -428,6 +527,10 @@ export function createWorldScenery(
     trunkMat.dispose();
     postGeo.dispose();
     postMat.dispose();
+    chevronGeo.dispose();
+    chevronMat.dispose();
+    chevronTex.dispose();
+    chevronsInstanced.dispose();
     peakGeo.dispose();
     peakMat.dispose();
   };
@@ -440,6 +543,7 @@ export function createWorldScenery(
     treesInstanced,
     trunksInstanced,
     postsInstanced,
+    chevronsInstanced,
     mountainsGroup,
     applyBiome,
     sampleRoad,
