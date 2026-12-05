@@ -5,12 +5,19 @@ export interface PlayerCarRig {
   group: THREE.Group;
   bodyMaterial: THREE.MeshPhysicalMaterial;
   tailLightMaterial: THREE.MeshStandardMaterial;
+  headlightMaterial: THREE.MeshStandardMaterial;
   caliperMaterial: THREE.MeshStandardMaterial;
   wheelMeshes: THREE.Group[];
   frontWheelPivots: THREE.Group[];
   nitroFlames: THREE.Mesh[];
   updateFinish: (finish: CarFinish) => void;
   dispose: () => void;
+}
+
+export interface TrafficVehicleRig {
+  group: THREE.Group;
+  tailMat: THREE.MeshStandardMaterial;
+  colorHex: number;
 }
 
 export function createContactShadowTexture(): THREE.CanvasTexture {
@@ -331,6 +338,7 @@ export function createGrandTourerCar(
     group,
     bodyMaterial,
     tailLightMaterial,
+    headlightMaterial: headlightMat,
     caliperMaterial,
     wheelMeshes,
     frontWheelPivots,
@@ -340,7 +348,11 @@ export function createGrandTourerCar(
   };
 }
 
-export function createTrafficVehicle(colorHex: number, isSuv: boolean, shadowTexture: THREE.Texture): THREE.Group {
+export function createTrafficVehicle(
+  colorHex: number,
+  isSuv: boolean,
+  shadowTexture: THREE.Texture
+): TrafficVehicleRig {
   const group = new THREE.Group();
 
   const bodyMat = new THREE.MeshStandardMaterial({
@@ -418,5 +430,5 @@ export function createTrafficVehicle(colorHex: number, isSuv: boolean, shadowTex
   shadowPlane.position.y = 0.02;
   group.add(shadowPlane);
 
-  return group;
+  return { group, tailMat, colorHex };
 }

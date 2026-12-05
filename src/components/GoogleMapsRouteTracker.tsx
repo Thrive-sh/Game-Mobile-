@@ -28,6 +28,29 @@ interface GoogleMapsRouteTrackerProps {
 
 type ComputeRoutesPromise = ReturnType<typeof google.maps.routes.Route.computeRoutes>;
 
+const EARTH_RADIUS_M = 6371000;
+
+function haversineMeters(a: LatLngPoint, b: LatLngPoint): number {
+  const lat1 = (a.lat * Math.PI) / 180;
+  const lat2 = (b.lat * Math.PI) / 180;
+  const dLat = lat2 - lat1;
+  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLng * sinLng;
+  return 2 * EARTH_RADIUS_M * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
+}
+
+function buildCumulativeDistances(path: LatLngPoint[]): { cumDist: number[]; totalMeters: number } {
+  if (path.length === 0) return { cumDist: [], totalMeters: 0 };
+  const cumDist = new Array<number>(path.length);
+  cumDist[0] = 0;
+  for (let i = 1; i < path.length; i++) {
+    cumDist[i] = cumDist[i - 1] + haversineMeters(path[i - 1], path[i]);
+  }
+  return { cumDist, totalMeters: cumDist[path.length - 1] };
+}
+
 function computeBearingDeg(a: LatLngPoint, b: LatLngPoint): number {
   const lat1 = (a.lat * Math.PI) / 180;
   const lat2 = (b.lat * Math.PI) / 180;
@@ -39,43 +62,91 @@ function computeBearingDeg(a: LatLngPoint, b: LatLngPoint): number {
   return (Math.atan2(y, x) * 180) / Math.PI;
 }
 
-function buildCurvaturesFromPath(path: LatLngPoint[]): number[] {
-  if (path.length < 3) return [0];
-  // Sample up to 64 evenly spaced points along real route polyline to derive road bends
-  const samples = Math.min(64, path.length);
-  const sampled: LatLngPoint[] = [];
-  for (let i = 0; i < samples; i++) {
-    const idx = Math.min(path.length - 1, Math.round((i / (samples - 1)) * (path.length - 1)));
-    sampled.push(path[idx]);
+function samplePointAtDistance(
+  path: LatLngPoint[],
+  cumDist: number[],
+  targetMeters: number
+): { point: LatLngPoint; index: number; headingDeg: number } {
+  if (path.length === 0) {
+    return { point: { lat: 0, lng: 0 }, index: 0, headingDeg: 0 };
   }
-  const curvatures: number[] = [0];
-  for (let i = 1; i < sampled.length - 1; i++) {
+  if (path.length === 1 || cumDist.length < 2) {
+    return { point: path[0], index: 0, headingDeg: 0 };
+  }
+  const total = cumDist[cumDist.length - 1];
+  if (total <= 0.01 || targetMeters <= 0) {
+    return {
+      point: path[0],
+      index: 0,
+      headingDeg: computeBearingDeg(path[0], path[1]),
+    };
+  }
+  if (targetMeters >= total) {
+    const last = path.length - 1;
+    return {
+      point: path[last],
+      index: last - 1,
+      headingDeg: computeBearingDeg(path[last - 1], path[last]),
+    };
+  }
+
+  let lo = 0;
+  let hi = cumDist.length - 1;
+  while (lo < hi - 1) {
+    const mid = (lo + hi) >> 1;
+    if (cumDist[mid] <= targetMeters) lo = mid;
+    else hi = mid;
+  }
+
+  const segLen = Math.max(0.001, cumDist[hi] - cumDist[lo]);
+  const frac = Math.max(0, Math.min(1, (targetMeters - cumDist[lo]) / segLen));
+  const point = {
+    lat: path[lo].lat + (path[hi].lat - path[lo].lat) * frac,
+    lng: path[lo].lng + (path[hi].lng - path[lo].lng) * frac,
+  };
+  const headingDeg = computeBearingDeg(path[lo], path[hi]);
+  return { point, index: lo, headingDeg };
+}
+
+/**
+ * Sample curvature uniformly by actual arc-length distance along the Google Maps route
+ * so 3D turns occur at the exact progress points shown on the mini-map.
+ */
+function buildCurvaturesFromPath(
+  path: LatLngPoint[],
+  cumDist: number[],
+  totalMeters: number
+): number[] {
+  if (path.length < 3 || totalMeters < 50) return [0];
+
+  const sampleCount = 144;
+  const sampled: LatLngPoint[] = new Array(sampleCount);
+  for (let i = 0; i < sampleCount; i++) {
+    const d = (i / (sampleCount - 1)) * totalMeters;
+    sampled[i] = samplePointAtDistance(path, cumDist, d).point;
+  }
+
+  const raw: number[] = new Array(sampleCount).fill(0);
+  for (let i = 1; i < sampleCount - 1; i++) {
     const b1 = computeBearingDeg(sampled[i - 1], sampled[i]);
     const b2 = computeBearingDeg(sampled[i], sampled[i + 1]);
     let delta = b2 - b1;
     while (delta > 180) delta -= 360;
     while (delta < -180) delta += 360;
-    // Clamp into natural 3D driving curvature range [-0.45, +0.45]
-    const clamped = Math.max(-0.45, Math.min(0.45, delta * 0.015));
-    curvatures.push(clamped);
+    // Map geographic bearing delta into crisp, drivable 3D road curvature [-0.55, +0.55]
+    raw[i] = Math.max(-0.55, Math.min(0.55, delta * 0.022));
   }
-  curvatures.push(0);
-  return curvatures;
-}
 
-function interpolateAlongPath(path: LatLngPoint[], progress01: number): LatLngPoint {
-  if (path.length === 0) return { lat: 0, lng: 0 };
-  if (path.length === 1 || progress01 <= 0) return path[0];
-  if (progress01 >= 1) return path[path.length - 1];
-
-  const exactIdx = progress01 * (path.length - 1);
-  const i0 = Math.floor(exactIdx);
-  const i1 = Math.min(path.length - 1, i0 + 1);
-  const frac = exactIdx - i0;
-  return {
-    lat: path[i0].lat + (path[i1].lat - path[i0].lat) * frac,
-    lng: path[i0].lng + (path[i1].lng - path[i0].lng) * frac,
-  };
+  // Two-pass 1-2-1 smoothing so corners transition naturally across 3D road segments
+  let curr = raw;
+  for (let pass = 0; pass < 2; pass++) {
+    const next = new Array<number>(sampleCount).fill(0);
+    for (let i = 1; i < sampleCount - 1; i++) {
+      next[i] = curr[i - 1] * 0.25 + curr[i] * 0.5 + curr[i + 1] * 0.25;
+    }
+    curr = next;
+  }
+  return curr;
 }
 
 function isQuotaError(err: unknown): boolean {
@@ -91,7 +162,9 @@ function isQuotaError(err: unknown): boolean {
 interface RouteLayerProps {
   origin: LatLngPoint;
   destination: LatLngPoint;
+  routePath: LatLngPoint[];
   carPosition: LatLngPoint;
+  carSegmentIndex: number;
   expanded: boolean;
   onRouteComputed: (data: ComputedRouteData) => void;
   onRouteUnavailable: (message: string) => void;
@@ -100,7 +173,9 @@ interface RouteLayerProps {
 const RouteSyncLayer: React.FC<RouteLayerProps> = ({
   origin,
   destination,
+  routePath,
   carPosition,
+  carSegmentIndex,
   expanded,
   onRouteComputed,
   onRouteUnavailable,
@@ -109,6 +184,7 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
   const routesLib = useMapsLibrary('routes');
 
   const polylinesRef = useRef<google.maps.Polyline[]>([]);
+  const drivenPolylineRef = useRef<google.maps.Polyline | null>(null);
   const lastFetchedKeyRef = useRef<string | null>(null);
   const inFlightRef = useRef<{ key: string; promise: ComputeRoutesPromise } | null>(null);
   const originRef = useRef(origin);
@@ -180,7 +256,8 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
           polyline.setOptions({
             strokeColor: '#f59e0b',
             strokeWeight: 5,
-            strokeOpacity: 0.92,
+            strokeOpacity: 0.9,
+            zIndex: 10,
           });
           polyline.setMap(map);
         });
@@ -203,10 +280,11 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
         });
 
         if (pathPoints.length >= 2) {
+          const { cumDist, totalMeters } = buildCumulativeDistances(pathPoints);
           callbacksRef.current.onRouteComputed({
             path: pathPoints,
-            curvatures: buildCurvaturesFromPath(pathPoints),
-            distanceMeters: primaryRoute.distanceMeters ?? 100000,
+            curvatures: buildCurvaturesFromPath(pathPoints, cumDist, totalMeters),
+            distanceMeters: primaryRoute.distanceMeters ?? Math.round(totalMeters),
             durationMillis: primaryRoute.durationMillis ?? 3600000,
           });
         }
@@ -231,19 +309,47 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
     };
   }, [routesLib, map, originKey, destKey, expanded]);
 
-  // Fit bounds when user expands the world map
+  // Fit bounds when user expands the world map; focus tightly on car in mini-map mode
   useEffect(() => {
     if (!map) return;
     if (expanded && viewportBoundsRef.current) {
       map.fitBounds(viewportBoundsRef.current);
+    } else if (!expanded) {
+      map.setZoom(12);
+      map.setCenter(carPosition);
     }
-  }, [map, expanded]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, expanded, originKey, destKey]);
+
+  // Render emerald driven-progress polyline up to carPosition
+  useEffect(() => {
+    if (!map || typeof google === 'undefined' || !google.maps) return;
+    if (!drivenPolylineRef.current) {
+      drivenPolylineRef.current = new google.maps.Polyline({
+        strokeColor: '#10b981',
+        strokeWeight: 6,
+        strokeOpacity: 0.95,
+        zIndex: 20,
+        map,
+      });
+    } else if (drivenPolylineRef.current.getMap() !== map) {
+      drivenPolylineRef.current.setMap(map);
+    }
+
+    if (routePath.length >= 2) {
+      const passed = routePath.slice(0, Math.min(routePath.length, carSegmentIndex + 1));
+      passed.push(carPosition);
+      drivenPolylineRef.current.setPath(passed);
+    } else {
+      drivenPolylineRef.current.setPath([]);
+    }
+  }, [map, routePath, carPosition, carSegmentIndex]);
 
   // Follow car smoothly on mini-map when collapsed
   useEffect(() => {
     if (!map || expanded) return;
     const now = performance.now();
-    if (now - lastPanAtRef.current > 250) {
+    if (now - lastPanAtRef.current > 140) {
       lastPanAtRef.current = now;
       map.panTo(carPosition);
     }
@@ -253,6 +359,10 @@ const RouteSyncLayer: React.FC<RouteLayerProps> = ({
     return () => {
       polylinesRef.current.forEach((p) => p.setMap(null));
       polylinesRef.current = [];
+      if (drivenPolylineRef.current) {
+        drivenPolylineRef.current.setMap(null);
+        drivenPolylineRef.current = null;
+      }
     };
   }, []);
 
@@ -280,9 +390,14 @@ export const GoogleMapsRouteTracker: React.FC<GoogleMapsRouteTrackerProps> = ({
     onRouteComputed(data);
   };
 
-  const carPosition = useMemo(
-    () => interpolateAlongPath(routePath, progress01),
-    [routePath, progress01]
+  const { cumDist, totalMeters } = useMemo(
+    () => buildCumulativeDistances(routePath),
+    [routePath]
+  );
+
+  const { point: carPosition, index: carSegmentIndex, headingDeg } = useMemo(
+    () => samplePointAtDistance(routePath, cumDist, progress01 * totalMeters),
+    [routePath, cumDist, totalMeters, progress01]
   );
 
   return (
@@ -290,7 +405,7 @@ export const GoogleMapsRouteTracker: React.FC<GoogleMapsRouteTrackerProps> = ({
       <GoogleMap
         mapId="DEMO_MAP_ID"
         defaultCenter={origin}
-        defaultZoom={expanded ? 6 : 9}
+        defaultZoom={expanded ? 6 : 12}
         gestureHandling={expanded ? 'greedy' : 'none'}
         disableDefaultUI={!expanded}
         mapTypeControl={expanded}
@@ -301,7 +416,9 @@ export const GoogleMapsRouteTracker: React.FC<GoogleMapsRouteTrackerProps> = ({
         <RouteSyncLayer
           origin={origin}
           destination={destination}
+          routePath={routePath}
           carPosition={carPosition}
+          carSegmentIndex={carSegmentIndex}
           expanded={expanded}
           onRouteComputed={handleComputed}
           onRouteUnavailable={onRouteUnavailable}
@@ -317,10 +434,23 @@ export const GoogleMapsRouteTracker: React.FC<GoogleMapsRouteTrackerProps> = ({
           <Pin background="#e11d48" borderColor="#9f1239" glyphColor="#f8fafc" scale={0.85} />
         </AdvancedMarker>
 
-        {/* Live Player Car Marker */}
+        {/* Live Directional Player Car Marker */}
         <AdvancedMarker position={carPosition} title="Mobil Anda" zIndex={50}>
-          <div className="w-5 h-5 rounded-full bg-amber-400 border-2 border-slate-950 shadow-md flex items-center justify-center">
-            <div className="w-2 h-2 rounded-full bg-slate-950" />
+          <div className="relative w-7 h-7 flex items-center justify-center">
+            <div className="absolute inset-0 rounded-full bg-amber-400/30 border border-amber-300/60" />
+            <svg
+              viewBox="0 0 24 24"
+              className="w-5 h-5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
+              style={{ transform: `rotate(${headingDeg}deg)` }}
+            >
+              <path
+                d="M12 2L19.5 20L12 16L4.5 20L12 2Z"
+                fill="#F59E0B"
+                stroke="#0F172A"
+                strokeWidth="2"
+                strokeLinejoin="round"
+              />
+            </svg>
           </div>
         </AdvancedMarker>
       </GoogleMap>

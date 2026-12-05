@@ -43,6 +43,7 @@ import {
   SelectedPlaceResult,
 } from './components/PlaceSearchInput';
 import { drivingAudio } from './audio/drivingAudio';
+import { SteeringWheel } from './components/SteeringWheel';
 
 const HERO_IMAGE_URL = '/src/assets/images/world_grand_tour_hero_1796502728627.jpg';
 
@@ -56,6 +57,8 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   score: 0,
   nearMisses: 0,
   isBoosting: false,
+  steerNormalized: 0,
+  impactFlash: 0,
   eventBanner: null,
 };
 
@@ -94,9 +97,12 @@ export default function App() {
   const [draftOrigin, setDraftOrigin] = useState<SelectedPlaceResult | null>(null);
   const [draftDest, setDraftDest] = useState<SelectedPlaceResult | null>(null);
 
+  const [showWheel, setShowWheel] = useState(true);
+
   const touchControlsRef = useRef<TouchControlState>({
     left: false,
     right: false,
+    steerAxis: null,
     throttle: false,
     brake: false,
     boost: false,
@@ -313,6 +319,19 @@ export default function App() {
             </div>
           )}
         </div>
+
+        {/* Non-blocking Impact Vignette Flash (pure opacity radial gradient, no backdrop-filter) */}
+        {gameState === 'PLAYING' && telemetry.impactFlash > 0.02 && (
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 z-10 pointer-events-none transition-opacity duration-75"
+            style={{
+              opacity: Math.min(0.75, telemetry.impactFlash * 0.75),
+              background:
+                'radial-gradient(circle at center, rgba(220,38,38,0) 52%, rgba(220,38,38,0.48) 100%)',
+            }}
+          />
+        )}
 
         {/* 2. TITLE SCREEN OVERLAY */}
         {gameState === 'TITLE_MENU' && (
@@ -565,34 +584,24 @@ export default function App() {
               </div>
             )}
 
-            {/* Bottom Cluster: Touch Steer + Digital Speedometer Dock */}
+            {/* Bottom Cluster: Ergonomic Steering Wheel + Speedometer Dock + Pedals */}
             <div className="flex items-end justify-between gap-3">
-              {/* Mobile Left/Right Steering */}
-              <div className="pointer-events-auto flex md:hidden items-center gap-2">
-                <button
-                  type="button"
-                  onPointerDown={() => (touchControlsRef.current.left = true)}
-                  onPointerUp={() => (touchControlsRef.current.left = false)}
-                  onPointerLeave={() => (touchControlsRef.current.left = false)}
-                  onPointerCancel={() => (touchControlsRef.current.left = false)}
-                  className="w-14 h-14 rounded-xl bg-[#141B26]/90 border border-white/15 active:bg-amber-500 active:text-slate-950 font-display font-bold text-lg flex items-center justify-center"
-                >
-                  ◀
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={() => (touchControlsRef.current.right = true)}
-                  onPointerUp={() => (touchControlsRef.current.right = false)}
-                  onPointerLeave={() => (touchControlsRef.current.right = false)}
-                  onPointerCancel={() => (touchControlsRef.current.right = false)}
-                  className="w-14 h-14 rounded-xl bg-[#141B26]/90 border border-white/15 active:bg-amber-500 active:text-slate-950 font-display font-bold text-lg flex items-center justify-center"
-                >
-                  ▶
-                </button>
-              </div>
+              {/* Ergonomic GT Steering Wheel (bottom-left) */}
+              {showWheel ? (
+                <div className="pointer-events-auto shrink-0">
+                  <SteeringWheel
+                    externalSteer={telemetry.steerNormalized}
+                    onSteerChange={(axis) => {
+                      touchControlsRef.current.steerAxis = axis;
+                    }}
+                  />
+                </div>
+              ) : (
+                <div className="hidden md:block w-12" />
+              )}
 
               {/* Center Automotive HUD Dock */}
-              <div className="pointer-events-auto mx-auto bg-[#0B0F17]/90 border border-white/12 rounded-xl px-4 py-2.5 flex flex-wrap items-center gap-4 md:gap-6">
+              <div className="pointer-events-auto mx-auto bg-[#0B0F17]/90 border border-white/12 rounded-xl px-4 py-2.5 flex flex-wrap items-center gap-4 md:gap-5">
                 {/* Speed & Gear */}
                 <div className="flex items-baseline gap-2.5">
                   <Gauge className="w-4 h-4 text-amber-400 self-center hidden sm:block" />
@@ -675,6 +684,19 @@ export default function App() {
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
+                    onClick={() => setShowWheel((v) => !v)}
+                    title={showWheel ? 'Sembunyikan Setir' : 'Tampilkan Setir'}
+                    aria-label={showWheel ? 'Sembunyikan Setir' : 'Tampilkan Setir'}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                      showWheel
+                        ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                        : 'bg-[#141B26] hover:bg-[#1E293B] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    Setir
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setCameraMode((m) => (m === 'chase' ? 'hood' : 'chase'))}
                     title="Ganti Kamera (C)"
                     aria-label="Ganti kamera"
@@ -703,51 +725,55 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Mobile Gas / Brake / Turbo */}
-              <div className="pointer-events-auto flex md:hidden items-center gap-2">
-                <button
-                  type="button"
-                  onPointerDown={() => (touchControlsRef.current.brake = true)}
-                  onPointerUp={() => (touchControlsRef.current.brake = false)}
-                  onPointerLeave={() => (touchControlsRef.current.brake = false)}
-                  onPointerCancel={() => (touchControlsRef.current.brake = false)}
-                  className="w-12 h-14 rounded-xl bg-rose-950/90 border border-rose-500/40 text-xs font-bold text-rose-200"
-                >
-                  REM
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={() => {
-                    touchControlsRef.current.throttle = true;
-                    touchControlsRef.current.boost = true;
-                  }}
-                  onPointerUp={() => {
-                    touchControlsRef.current.throttle = false;
-                    touchControlsRef.current.boost = false;
-                  }}
-                  onPointerLeave={() => {
-                    touchControlsRef.current.throttle = false;
-                    touchControlsRef.current.boost = false;
-                  }}
-                  onPointerCancel={() => {
-                    touchControlsRef.current.throttle = false;
-                    touchControlsRef.current.boost = false;
-                  }}
-                  className="w-12 h-14 rounded-xl bg-sky-950/90 border border-sky-400/40 text-xs font-bold text-sky-200"
-                >
-                  NITRO
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={() => (touchControlsRef.current.throttle = true)}
-                  onPointerUp={() => (touchControlsRef.current.throttle = false)}
-                  onPointerLeave={() => (touchControlsRef.current.throttle = false)}
-                  onPointerCancel={() => (touchControlsRef.current.throttle = false)}
-                  className="w-14 h-14 rounded-xl bg-amber-500 text-slate-950 font-display font-bold text-sm"
-                >
-                  GAS
-                </button>
-              </div>
+              {/* Ergonomic Pedals (Brake / Nitro / Gas) */}
+              {showWheel ? (
+                <div className="pointer-events-auto flex items-end gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onPointerDown={() => (touchControlsRef.current.brake = true)}
+                    onPointerUp={() => (touchControlsRef.current.brake = false)}
+                    onPointerLeave={() => (touchControlsRef.current.brake = false)}
+                    onPointerCancel={() => (touchControlsRef.current.brake = false)}
+                    className="w-12 h-16 sm:w-14 sm:h-18 rounded-xl bg-[#141B26]/90 hover:bg-rose-950/90 active:bg-rose-600 active:text-white border border-rose-500/35 text-xs font-display font-bold text-rose-200 cursor-pointer transition-colors touch-none"
+                  >
+                    REM
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={() => {
+                      touchControlsRef.current.throttle = true;
+                      touchControlsRef.current.boost = true;
+                    }}
+                    onPointerUp={() => {
+                      touchControlsRef.current.throttle = false;
+                      touchControlsRef.current.boost = false;
+                    }}
+                    onPointerLeave={() => {
+                      touchControlsRef.current.throttle = false;
+                      touchControlsRef.current.boost = false;
+                    }}
+                    onPointerCancel={() => {
+                      touchControlsRef.current.throttle = false;
+                      touchControlsRef.current.boost = false;
+                    }}
+                    className="w-12 h-20 sm:w-14 sm:h-22 rounded-xl bg-[#141B26]/90 hover:bg-sky-950/90 active:bg-sky-500 active:text-slate-950 border border-sky-400/35 text-xs font-display font-bold text-sky-200 cursor-pointer transition-colors touch-none"
+                  >
+                    NITRO
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={() => (touchControlsRef.current.throttle = true)}
+                    onPointerUp={() => (touchControlsRef.current.throttle = false)}
+                    onPointerLeave={() => (touchControlsRef.current.throttle = false)}
+                    onPointerCancel={() => (touchControlsRef.current.throttle = false)}
+                    className="w-14 h-24 sm:w-16 sm:h-28 rounded-xl bg-amber-500 hover:bg-amber-400 active:bg-amber-300 text-slate-950 font-display font-extrabold text-sm cursor-pointer transition-colors shadow-lg touch-none"
+                  >
+                    GAS
+                  </button>
+                </div>
+              ) : (
+                <div className="hidden md:block w-12" />
+              )}
             </div>
           </div>
         )}

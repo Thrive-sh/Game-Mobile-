@@ -121,20 +121,99 @@ class DrivingAudioEngine {
     osc.stop(now + 0.21);
   }
 
-  public playCollision() {
+  private getNoiseBuffer(): AudioBuffer | null {
+    if (!this.ctx) return null;
+    const sampleRate = this.ctx.sampleRate;
+    const length = Math.floor(sampleRate * 0.7);
+    const buffer = this.ctx.createBuffer(1, length, sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    return buffer;
+  }
+
+  public playCollision(intensity = 1) {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
+    const level = Math.min(1.3, Math.max(0.4, intensity));
+
+    // 1. Deep chassis impact thud
+    const subOsc = this.ctx.createOscillator();
+    const subGain = this.ctx.createGain();
+    subOsc.type = 'triangle';
+    subOsc.frequency.setValueAtTime(135, now);
+    subOsc.frequency.exponentialRampToValueAtTime(26, now + 0.28);
+    subGain.gain.setValueAtTime(0.42 * level, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    subOsc.connect(subGain);
+    subGain.connect(this.masterGain);
+    subOsc.start(now);
+    subOsc.stop(now + 0.34);
+
+    // 2. Metallic crunch + glass/debris noise burst
+    const noiseBuf = this.getNoiseBuffer();
+    if (noiseBuf) {
+      const crunchSrc = this.ctx.createBufferSource();
+      crunchSrc.buffer = noiseBuf;
+      const crunchFilter = this.ctx.createBiquadFilter();
+      crunchFilter.type = 'bandpass';
+      crunchFilter.frequency.setValueAtTime(1650, now);
+      crunchFilter.frequency.exponentialRampToValueAtTime(340, now + 0.36);
+      crunchFilter.Q.value = 1.1;
+
+      const crunchGain = this.ctx.createGain();
+      crunchGain.gain.setValueAtTime(0.38 * level, now);
+      crunchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+
+      crunchSrc.connect(crunchFilter);
+      crunchFilter.connect(crunchGain);
+      crunchGain.connect(this.masterGain);
+      crunchSrc.start(now);
+      crunchSrc.stop(now + 0.4);
+
+      // 3. Brief tire skid screech during spinout
+      const skidSrc = this.ctx.createBufferSource();
+      skidSrc.buffer = noiseBuf;
+      const skidFilter = this.ctx.createBiquadFilter();
+      skidFilter.type = 'bandpass';
+      skidFilter.frequency.setValueAtTime(980, now + 0.04);
+      skidFilter.frequency.exponentialRampToValueAtTime(620, now + 0.48);
+      skidFilter.Q.value = 6.5;
+
+      const skidGain = this.ctx.createGain();
+      skidGain.gain.setValueAtTime(0.001, now);
+      skidGain.gain.linearRampToValueAtTime(0.14 * level, now + 0.08);
+      skidGain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+
+      skidSrc.connect(skidFilter);
+      skidFilter.connect(skidGain);
+      skidGain.connect(this.masterGain);
+      skidSrc.start(now + 0.03);
+      skidSrc.stop(now + 0.52);
+    }
+  }
+
+  public playScrape() {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const noiseBuf = this.getNoiseBuffer();
+    if (!noiseBuf) return;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1150, now);
+    filter.Q.value = 2.2;
     const gain = this.ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(115, now);
-    osc.frequency.exponentialRampToValueAtTime(32, now + 0.28);
-    gain.gain.setValueAtTime(0.32, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-    osc.connect(gain);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    src.connect(filter);
+    filter.connect(gain);
     gain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.32);
+    src.start(now);
+    src.stop(now + 0.15);
   }
 
   public playStageComplete() {

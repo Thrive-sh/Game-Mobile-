@@ -88,25 +88,26 @@ export const ROAD_WIDTH = 13.5;
 export const ROAD_LENGTH = 260;
 export const ROAD_SEGMENTS = 52;
 
-/**
- * Deterministic road centerline offset X and elevation Y at distance zAhead (z <= 0).
- * Guarantees x(0) === 0 and y(0) === 0 so the player car sits flush at origin.
- */
-export function sampleRoadCenter(
-  z: number,
-  curvature: number,
-  hillAmp: number,
-  hillPhase: number
-): { x: number; y: number } {
-  const dist = -z; // positive distance ahead of car
-  if (dist <= 0) {
-    return { x: curvature * (z * z) * 0.0014, y: 0 };
-  }
-  const x = curvature * (dist * dist) * 0.0014;
-  const ramp = 1 - Math.exp(-dist * 0.025);
-  const y =
-    (Math.sin(dist * 0.035 + hillPhase) - Math.sin(hillPhase)) * hillAmp * ramp;
-  return { x, y };
+const ROAD_Z_MAX = 20;
+const TABLE_STEP = 5;
+const TABLE_COUNT = 57; // spans z from +20 down to -260
+const ORIGIN_IDX = 4; // z = 20 - 4*5 = 0
+
+export interface RoadSample {
+  x: number;
+  y: number;
+  yaw: number;
+}
+
+export function sampleCurvatureAtProgress(curvatures: number[], progress01: number): number {
+  if (curvatures.length === 0) return 0;
+  if (curvatures.length === 1) return curvatures[0];
+  const p = Math.max(0, Math.min(1, progress01));
+  const idxF = p * (curvatures.length - 1);
+  const i0 = Math.floor(idxF);
+  const i1 = Math.min(curvatures.length - 1, i0 + 1);
+  const frac = idxF - i0;
+  return curvatures[i0] + (curvatures[i1] - curvatures[i0]) * frac;
 }
 
 export interface SceneryRig {
@@ -119,9 +120,12 @@ export interface SceneryRig {
   postsInstanced: THREE.InstancedMesh;
   mountainsGroup: THREE.Group;
   applyBiome: (palette: BiomePalette) => void;
+  sampleRoad: (z: number, out: RoadSample) => void;
   updateRibbonAndScenery: (
     travelDist: number,
-    curvature: number,
+    curvatures: number[],
+    progress01: number,
+    legSimMeters: number,
     hillAmp: number,
     hillPhase: number
   ) => void;
@@ -130,6 +134,7 @@ export interface SceneryRig {
 
 const _dummy = new THREE.Object3D();
 const _color = new THREE.Color();
+const _roadTmp: RoadSample = { x: 0, y: 0, yaw: 0 };
 
 export function createWorldScenery(
   scene: THREE.Scene,
@@ -296,9 +301,25 @@ export function createWorldScenery(
     baseZ[i] = posAttr.getZ(i);
   }
 
+  // Pre-allocated lookup tables along road Z [+20 .. -260] (zero GC)
+  const tableX = new Float32Array(TABLE_COUNT);
+  const tableY = new Float32Array(TABLE_COUNT);
+  const tableYaw = new Float32Array(TABLE_COUNT);
+
+  const sampleRoad = (z: number, out: RoadSample) => {
+    const fIdx = (ROAD_Z_MAX - z) / TABLE_STEP;
+    const i0 = Math.max(0, Math.min(TABLE_COUNT - 2, Math.floor(fIdx)));
+    const frac = Math.max(0, Math.min(1, fIdx - i0));
+    out.x = tableX[i0] + (tableX[i0 + 1] - tableX[i0]) * frac;
+    out.y = tableY[i0] + (tableY[i0 + 1] - tableY[i0]) * frac;
+    out.yaw = tableYaw[i0] + (tableYaw[i0 + 1] - tableYaw[i0]) * frac;
+  };
+
   const updateRibbonAndScenery = (
     travelDist: number,
-    curvature: number,
+    curvatures: number[],
+    progress01: number,
+    legSimMeters: number,
     hillAmp: number,
     hillPhase: number
   ) => {
@@ -306,12 +327,50 @@ export function createWorldScenery(
     roadTexture.offset.y = -(travelDist * 0.065) % 1;
     groundTex.offset.y = -(travelDist * 0.025) % 1;
 
+    // Integrate upcoming route curvatures along the 3D road ribbon (z = 0 ahead to -260)
+    const safeLegM = Math.max(400, legSimMeters);
+    tableX[ORIGIN_IDX] = 0;
+    tableY[ORIGIN_IDX] = 0;
+    tableYaw[ORIGIN_IDX] = 0;
+
+    let theta = 0;
+    let x = 0;
+    for (let idx = ORIGIN_IDX + 1; idx < TABLE_COUNT; idx++) {
+      const distMid = (idx - ORIGIN_IDX - 0.5) * TABLE_STEP;
+      const pAhead = Math.min(1, Math.max(0, progress01 + distMid / safeLegM));
+      const k = sampleCurvatureAtProgress(curvatures, pAhead);
+      theta = THREE.MathUtils.clamp(theta + k * 0.0042 * TABLE_STEP, -0.68, 0.68);
+      x += Math.sin(theta) * TABLE_STEP;
+
+      const dist = (idx - ORIGIN_IDX) * TABLE_STEP;
+      const ramp = 1 - Math.exp(-dist * 0.025);
+      const y = (Math.sin(dist * 0.035 + hillPhase) - Math.sin(hillPhase)) * hillAmp * ramp;
+
+      tableX[idx] = x;
+      tableY[idx] = y;
+      tableYaw[idx] = -theta;
+    }
+
+    // Integrate smoothly behind car (z = +5 .. +20)
+    let thetaBack = 0;
+    let xBack = 0;
+    for (let idx = ORIGIN_IDX - 1; idx >= 0; idx--) {
+      const distBack = (ORIGIN_IDX - idx - 0.5) * TABLE_STEP;
+      const pBehind = Math.min(1, Math.max(0, progress01 - distBack / safeLegM));
+      const k = sampleCurvatureAtProgress(curvatures, pBehind);
+      thetaBack = THREE.MathUtils.clamp(thetaBack - k * 0.0042 * TABLE_STEP, -0.4, 0.4);
+      xBack -= Math.sin(thetaBack) * TABLE_STEP;
+
+      tableX[idx] = xBack;
+      tableY[idx] = 0;
+      tableYaw[idx] = -thetaBack;
+    }
+
     // Deform road ribbon vertices in-place (zero GC)
     for (let i = 0; i < posAttr.count; i++) {
-      const z = baseZ[i];
-      const { x: cx, y: cy } = sampleRoadCenter(z, curvature, hillAmp, hillPhase);
-      posAttr.setX(i, baseX[i] + cx);
-      posAttr.setY(i, cy);
+      sampleRoad(baseZ[i], _roadTmp);
+      posAttr.setX(i, baseX[i] + _roadTmp.x);
+      posAttr.setY(i, _roadTmp.y);
     }
     posAttr.needsUpdate = true;
     roadGeo.computeVertexNormals();
@@ -322,10 +381,10 @@ export function createWorldScenery(
       // Skip right-side trees if coastal ocean is on the right
       const side = activePalette.hasOcean && seed.side > 0 ? -1 : seed.side;
       const rawZ = ((seed.zSpacing + travelDist) % ROAD_LENGTH) - ROAD_LENGTH + 18;
-      const { x: cx, y: cy } = sampleRoadCenter(rawZ, curvature, hillAmp, hillPhase);
-      const px = cx + side * seed.lateralOffset;
+      sampleRoad(rawZ, _roadTmp);
+      const px = _roadTmp.x + side * seed.lateralOffset;
 
-      _dummy.position.set(px, cy - 0.12, rawZ);
+      _dummy.position.set(px, _roadTmp.y - 0.12, rawZ);
       _dummy.scale.setScalar(seed.scale);
       _dummy.rotation.set(0, i * 0.7, 0);
       _dummy.updateMatrix();
@@ -341,17 +400,17 @@ export function createWorldScenery(
       const pairIdx = Math.floor(i / 2);
       const side = i % 2 === 0 ? -1 : 1;
       const rawZ = ((pairIdx * postStep + travelDist) % ROAD_LENGTH) - ROAD_LENGTH + 18;
-      const { x: cx, y: cy } = sampleRoadCenter(rawZ, curvature, hillAmp, hillPhase);
-      _dummy.position.set(cx + side * (ROAD_WIDTH / 2 + 0.35), cy, rawZ);
+      sampleRoad(rawZ, _roadTmp);
+      _dummy.position.set(_roadTmp.x + side * (ROAD_WIDTH / 2 + 0.35), _roadTmp.y, rawZ);
       _dummy.scale.setScalar(1);
-      _dummy.rotation.set(0, 0, 0);
+      _dummy.rotation.set(0, _roadTmp.yaw, 0);
       _dummy.updateMatrix();
       postsInstanced.setMatrixAt(i, _dummy.matrix);
     }
     postsInstanced.instanceMatrix.needsUpdate = true;
 
-    // Gently shift mountain parallax with road curvature
-    mountainsGroup.position.x = THREE.MathUtils.clamp(curvature * 14, -45, 45);
+    // Gently shift mountain parallax with distant road curve
+    mountainsGroup.position.x = THREE.MathUtils.clamp(tableX[TABLE_COUNT - 1] * 0.45, -45, 45);
   };
 
   const dispose = () => {
@@ -383,6 +442,7 @@ export function createWorldScenery(
     postsInstanced,
     mountainsGroup,
     applyBiome,
+    sampleRoad,
     updateRibbonAndScenery,
     dispose,
   };
