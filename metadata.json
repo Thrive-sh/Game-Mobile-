@@ -1,0 +1,8 @@
+{
+  "name": "Grand Tour Dunia",
+  "description": "Game mengemudi mobil 3D mengelilingi dunia dengan integrasi rute nyata Google Maps Platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
