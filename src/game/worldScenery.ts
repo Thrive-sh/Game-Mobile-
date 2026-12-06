@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BiomePalette } from '../data/worldStages';
+import { createMountain3DRig } from './mountainBuilder';
 
 export function createAsphaltRoadTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -278,30 +279,9 @@ export function createWorldScenery(
   chevronsInstanced.frustumCulled = false;
   scene.add(chevronsInstanced);
 
-  // 6. Horizon Mountains / Landmarks Group
-  const mountainsGroup = new THREE.Group();
-  const peakGeo = new THREE.ConeGeometry(34, 48, 5);
-  const peakMat = new THREE.MeshStandardMaterial({
-    color: initialPalette.mountainColor,
-    roughness: 0.92,
-    flatShading: true,
-  });
-
-  const peakConfigs = [
-    { x: -95, z: -215, s: 1.35 },
-    { x: -40, z: -230, s: 1.05 },
-    { x: 25, z: -238, s: 1.5 },
-    { x: 88, z: -220, s: 1.2 },
-    { x: 145, z: -210, s: 0.95 },
-  ];
-  peakConfigs.forEach((p) => {
-    const m = new THREE.Mesh(peakGeo, peakMat);
-    m.position.set(p.x, (48 * p.s) / 2 - 2, p.z);
-    m.scale.setScalar(p.s);
-    m.rotation.y = p.x * 0.05;
-    mountainsGroup.add(m);
-  });
-  scene.add(mountainsGroup);
+  // 6. True 3D Sculpted Mountain Massifs, Midground Valley Foothills & Summit Clouds
+  const mountain3DRig = createMountain3DRig(scene, initialPalette);
+  const mountainsGroup = mountain3DRig.rootGroup;
 
   let activePalette = initialPalette;
 
@@ -317,7 +297,7 @@ export function createWorldScenery(
     groundMat.needsUpdate = true;
 
     oceanMesh.visible = palette.hasOcean;
-    peakMat.color.setHex(palette.mountainColor);
+    mountain3DRig.applyBiome(palette);
 
     // Update tree tint colors across primary/secondary palette
     for (let i = 0; i < TREE_COUNT; i++) {
@@ -329,12 +309,6 @@ export function createWorldScenery(
     if (treesInstanced.instanceColor) {
       treesInstanced.instanceColor.needsUpdate = true;
     }
-
-    // In desert biome make peaks pyramid-shaped 4-sided
-    mountainsGroup.children.forEach((child, idx) => {
-      const mesh = child as THREE.Mesh;
-      mesh.rotation.y = palette.hasPyramids ? Math.PI / 4 : idx * 0.6;
-    });
   };
 
   applyBiome(initialPalette);
@@ -508,8 +482,12 @@ export function createWorldScenery(
     }
     chevronsInstanced.instanceMatrix.needsUpdate = true;
 
-    // Gently shift mountain parallax with distant road curve
-    mountainsGroup.position.x = THREE.MathUtils.clamp(tableX[TABLE_COUNT - 1] * 0.45, -45, 45);
+    // Update 3D horizon mountain massif, mid-ground valley foothills & summit clouds parallax
+    mountain3DRig.updateParallax(
+      travelDist,
+      tableX[TABLE_COUNT - 1],
+      tableYaw[TABLE_COUNT - 1]
+    );
   };
 
   const dispose = () => {
@@ -531,8 +509,7 @@ export function createWorldScenery(
     chevronMat.dispose();
     chevronTex.dispose();
     chevronsInstanced.dispose();
-    peakGeo.dispose();
-    peakMat.dispose();
+    mountain3DRig.dispose();
   };
 
   return {

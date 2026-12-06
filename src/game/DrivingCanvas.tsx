@@ -344,7 +344,7 @@ export const DrivingCanvas: React.FC<DrivingCanvasProps> = ({
       60,
       (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
       0.2,
-      450
+      620
     );
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);

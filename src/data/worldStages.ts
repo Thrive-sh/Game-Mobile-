@@ -191,6 +191,10 @@ export interface BiomePalette {
   foliagePrimary: number;
   foliageSecondary: number;
   mountainColor: number;
+  mountainRockColor: number;
+  mountainCapColor: number;
+  snowLine: number; // 0..1 normalized elevation where snow/sand cap starts (1.1 = no snow cap)
+  isVolcanicFuji?: boolean;
   hasOcean: boolean;
   hasPyramids: boolean;
   label: string;
@@ -200,7 +204,7 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
   tropical: {
     skyColor: 0x5ca4d6,
     fogColor: 0x7cb8de,
-    fogDensity: 0.0055,
+    fogDensity: 0.0046,
     groundColor: 0x2a5c34,
     shoulderColor: 0x4b5b3c,
     sunColor: 0xfff1cc,
@@ -209,7 +213,10 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
     hemiGround: 0x264023,
     foliagePrimary: 0x1e6b34,
     foliageSecondary: 0x3b8c42,
-    mountainColor: 0x2b4a3e,
+    mountainColor: 0x225438,
+    mountainRockColor: 0x48564f,
+    mountainCapColor: 0x5b6b5c,
+    snowLine: 0.88,
     hasOcean: false,
     hasPyramids: false,
     label: 'Tropis Nusantara',
@@ -217,7 +224,7 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
   sakura: {
     skyColor: 0x4a5d8a,
     fogColor: 0x6b7aa1,
-    fogDensity: 0.006,
+    fogDensity: 0.0048,
     groundColor: 0x2c4738,
     shoulderColor: 0x475569,
     sunColor: 0xffd6cc,
@@ -226,7 +233,11 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
     hemiGround: 0x263240,
     foliagePrimary: 0xe88ca5,
     foliageSecondary: 0x2e5e46,
-    mountainColor: 0x3b4863,
+    mountainColor: 0x2f3e5c,
+    mountainRockColor: 0x4a5572,
+    mountainCapColor: 0xf8fafc,
+    snowLine: 0.56,
+    isVolcanicFuji: true,
     hasOcean: false,
     hasPyramids: false,
     label: 'Pegunungan Sakura',
@@ -234,7 +245,7 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
   alpine: {
     skyColor: 0x4b7cb5,
     fogColor: 0x7da5cf,
-    fogDensity: 0.0052,
+    fogDensity: 0.0044,
     groundColor: 0x35593f,
     shoulderColor: 0x64748b,
     sunColor: 0xfff8eb,
@@ -243,7 +254,10 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
     hemiGround: 0x36473c,
     foliagePrimary: 0x1d4d32,
     foliageSecondary: 0x2c6945,
-    mountainColor: 0x6b7c93,
+    mountainColor: 0x355246,
+    mountainRockColor: 0x64748b,
+    mountainCapColor: 0xf8fafc,
+    snowLine: 0.52,
     hasOcean: false,
     hasPyramids: false,
     label: 'Alpen Eropa',
@@ -251,7 +265,7 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
   desert: {
     skyColor: 0xd99b5e,
     fogColor: 0xe5b27c,
-    fogDensity: 0.005,
+    fogDensity: 0.0045,
     groundColor: 0xc29557,
     shoulderColor: 0xa87c43,
     sunColor: 0xffe4b3,
@@ -260,7 +274,10 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
     hemiGround: 0x8c6232,
     foliagePrimary: 0x3d6e3a,
     foliageSecondary: 0x99794c,
-    mountainColor: 0xb0824a,
+    mountainColor: 0xb58143,
+    mountainRockColor: 0x966332,
+    mountainCapColor: 0xe7bc7d,
+    snowLine: 0.76,
     hasOcean: false,
     hasPyramids: true,
     label: 'Gurun Sahara',
@@ -268,7 +285,7 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
   coastal: {
     skyColor: 0xd47859,
     fogColor: 0xe09575,
-    fogDensity: 0.005,
+    fogDensity: 0.0045,
     groundColor: 0x6e5f43,
     shoulderColor: 0x7c6f59,
     sunColor: 0xffc88a,
@@ -277,7 +294,10 @@ export const BIOME_PALETTES: Record<BiomeId, BiomePalette> = {
     hemiGround: 0x3d4854,
     foliagePrimary: 0x2f5e3b,
     foliageSecondary: 0x5c7341,
-    mountainColor: 0x594d48,
+    mountainColor: 0x4f5a3e,
+    mountainRockColor: 0x786557,
+    mountainCapColor: 0x9e8875,
+    snowLine: 0.82,
     hasOcean: true,
     hasPyramids: false,
     label: 'Pesisir Pasifik',
