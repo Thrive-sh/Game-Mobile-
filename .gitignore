@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Python venv lokal untuk membangun buku (aset besar, tidak di-commit)
+.venv-epub/

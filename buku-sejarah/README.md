@@ -9,6 +9,10 @@ linimasa global, daftar dinasti, glosarium, panduan menilai sumber, dan bacaan l
 |---|---|
 | `SEJARAH-DUNIA-DAN-NUSANTARA.md` | Naskah sumber (Markdown), ±155.000 karakter / ±21.000 kata |
 | `SEJARAH-DUNIA-DAN-NUSANTARA.html` | Versi tata letak buku (siap cetak / simpan sebagai PDF) |
+| `epub/Sejarah-Dunia-dan-Nusantara.epub` | **EPUB 3 berilustrasi** (3,4 MB) — 7 peta, 17 ilustrasi bab, 31 kartu pengertian, sampul, daftar isi bertingkat |
+| `epub/Sejarah-Dunia-dan-Nusantara.pdf` | **PDF berhalaman A5** (6,4 MB, 144 halaman) — peta halaman penuh (lanskap), kotak pengertian, tabel kronologi |
+| `epub/images/` | 56 aset JPEG (1.600–2.400 px) — sampul, 7 peta, 17 plate bab, 31 kartu konsep |
+| `epub/scripts/` | `content.py` (pengurai naskah → `content.json`), `build_epub.py`, `build_pdf.py` |
 
 ## Versi Google Docs
 
@@ -27,6 +31,24 @@ diaktifkan lewat **Insert → Table of contents**.
 5. **Bagian V — Dunia Modern** (1800 – sekarang): revolusi industri, perang dunia, Perang Dingin, Indonesia modern.
 6. **Bagian VI — Galeri Tokoh**: 80 profil (Hammurabi s.d. Wangari Maathai).
 7. **Bagian VII — Lampiran**: linimasa, dinasti, glosarium, kritik sumber, 50 soal, bacaan.
+
+## Edisi berilustrasi (EPUB & PDF)
+
+Setiap bab dibuka dengan satu plate ilustrasi tematik, lima bab disisipi peta
+halaman penuh (Mediterania, Jalur Sutra, Afrika, Amerika, Nusantara), dan 31 istilah
+kunci mendapat **kartu pengertian** — gambar motif plus kotak teks definisi.
+
+Membangun ulang dari naskah Markdown:
+
+```bash
+python epub/scripts/content.py     # naskah -> content.json
+python epub/scripts/build_epub.py  # -> epub/Sejarah-Dunia-dan-Nusantara.epub
+python epub/scripts/build_pdf.py   # -> epub/Sejarah-Dunia-dan-Nusantara.pdf (butuh reportlab + Pillow)
+```
+
+Aset gambar dibuat dengan Pillow dari data garis pantai Natural Earth (world-atlas);
+skrip pembuatnya ada di `/tmp` sesi dan bisa direproduksi dari `content.py` +
+`epub/images/`.
 
 ## Catatan
 
